@@ -258,7 +258,11 @@ else()
     # Clang/GCC options
     target_compile_options(${PROJECT_NAME} PRIVATE
         -Wall                        # Enable most warnings
-        -ffast-math                  # Fast floating point model
+        # The fast-math set MINUS -ffinite-math-only, which lets the compiler
+        # fold away an `x == infinity()` guard and treat std::isinf() as false -
+        # that silently broke DspFilters' Butterworth HP in Release builds.
+        -fno-math-errno -fno-trapping-math -fno-signed-zeros
+        -fassociative-math -freciprocal-math
         $<$<CONFIG:Debug>:-O0 -g>    # Debug: No optimization, debug info
         $<$<CONFIG:Release>:-O2>     # Release: Full optimization
     )
