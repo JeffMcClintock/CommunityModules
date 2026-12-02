@@ -1,20 +1,20 @@
 
 #ifdef _WIN32
-
-#ifdef _MFC_VER
-#include <Afx.h>
-#else
+#undef  WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#undef  NOMINMAX
+#define NOMINMAX
 #include <windows.h>
-#endif
 
-#else
+#elif defined(__APPLE__)
 
 #import <CoreFoundation/CoreFoundation.h>
 
 #endif
 
 #include <algorithm>
+#include <cstdio>   // the debug-only printf below; Windows and macOS get it transitively
+#include <typeinfo>
 #include "TimerManager.h"
 #include "assert.h"
 
@@ -40,7 +40,7 @@ void CALLBACK SynthEditVstTimerProc(
 	}
 }
 
-#else
+#elif defined(__APPLE__)
 void timerCallback(CFRunLoopTimerRef t, void *info)
 {
     /* info was null!!
@@ -76,6 +76,22 @@ void TimerManager::OnTimer(se_sdk_timers::timer_id_t timerId)
 	}
 }
 
+void TimerManager::Pump(int elapsedMs)
+{
+	for (auto& timer : timers)
+	{
+		if (!timer.isRunning())
+			continue;
+
+		timer.pendingMs += elapsedMs;
+		if (timer.pendingMs >= timer.periodMilliSeconds)
+		{
+			timer.pendingMs = 0;
+			timer.OnTimer(); // may stop timers / unregister clients; the std::list stays valid.
+		}
+	}
+}
+
 
 TimerManager::TimerManager() :
 interval_( IDLE_PERIOD )
@@ -105,19 +121,25 @@ namespace se_sdk_timers
 #ifdef _WIN32
 
 			idleTimer_ = SetTimer(
-				0,	// HWND. NULL = host main window
+				0,	// HWND. nullptr = host main window
 				0,	// timer ID. must be 0 if HWND is null
 				periodMilliSeconds,
 				SynthEditVstTimerProc);
 
 //			_RPT1(_CRT_WARN, "StartTimer %d\n", idleTimer_);
 
-#else
+#elif defined(__APPLE__)
             CFRunLoopTimerContext timerContext = CFRunLoopTimerContext();
 			timerContext.info = this;
 			idleTimer_ = CFRunLoopTimerCreate(kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + periodMilliSeconds * 0.001f, periodMilliSeconds * 0.001f, 0, 0, timerCallback, &timerContext);
 			if (idleTimer_)
 				CFRunLoopAddTimer(CFRunLoopGetCurrent(), (CFRunLoopTimerRef)idleTimer_, kCFRunLoopCommonModes);
+#else
+			// Linux: no native timer source. Mark the timer running and rely on
+			// the host application driving TimerManager::Pump() (see TimerManager.h).
+			// Headless builds simply never pump.
+			idleTimer_ = this;
+			pendingMs = 0;
 #endif
 		}
 	}
@@ -131,7 +153,7 @@ namespace se_sdk_timers
 			KillTimer(0, idleTimer_);
 //			_RPT1(_CRT_WARN, "KillTimer %d\n", idleTimer_);
 
-#else
+#elif defined(__APPLE__)
 			CFRunLoopRemoveTimer(CFRunLoopGetCurrent(), (CFRunLoopTimerRef)idleTimer_, kCFRunLoopCommonModes);
 			CFRunLoopTimerInvalidate((CFRunLoopTimerRef)idleTimer_);
 			CFRelease((CFRunLoopTimerRef)idleTimer_);
@@ -142,11 +164,6 @@ namespace se_sdk_timers
 
 void Timer::OnTimer()
 {
-#ifdef _MFC_VER
-	// When running under WPF. Need to ensure clients linked against MFC behave OK.
-	AFX_MANAGE_STATE(AfxGetStaticModuleState());
-#endif
-
 	clientContainer_t safeCopy(clients_);
 	for (auto client : safeCopy)
 	{
@@ -195,12 +212,18 @@ TimerManager::~TimerManager()
 {
 	for (auto& timer : timers)
 	{
+#ifndef NDEBUG
+		for (auto client : timer.clients_)
+		{
+			printf("TimerManager: client not unregistered: %p (%s)\n", (void*)client, typeid(*client).name());
+		}
+#endif
 		assert(timer.clients_.empty());
 		timer.Stop();
 	}
 }
 
-void TimerManager::RegisterClient(TimerClient* client, int periodMilliSeconds)
+void TimerManager::RegisterClient(se_sdk::TimerClient* client, int periodMilliSeconds)
 {
 	for (auto& timer : timers)
 	{
@@ -223,7 +246,7 @@ void TimerManager::RegisterClient(TimerClient* client, int periodMilliSeconds)
 	timers.back().Start();
 }
 
-void TimerManager::UnRegisterClient( TimerClient* client )
+void TimerManager::UnRegisterClient(se_sdk::TimerClient* client )
 {
 	for (auto it_timers = timers.begin() ; it_timers != timers.end() ; ++it_timers)
 	{
@@ -244,27 +267,39 @@ void TimerManager::UnRegisterClient( TimerClient* client )
 	}
 }
 
-void TimerClient::StartTimer(int periodMilliSeconds)
+void se_sdk::TimerClient::StartTimer(int periodMilliSeconds)
 {
 	TimerManager::Instance()->RegisterClient(this, periodMilliSeconds);
 }
 
-void TimerClient::SetTimerIntervalMs( int periodMilliSeconds )
+void se_sdk::TimerClient::SetTimerIntervalMs( int periodMilliSeconds )
 {
 	TimerManager::Instance()->SetInterval( periodMilliSeconds );
 }
 
-void TimerClient::StartTimer()
+void se_sdk::TimerClient::StartTimer()
 {
 	TimerManager::Instance()->RegisterClient(this);
 }
 
-void TimerClient::StopTimer()
+void se_sdk::TimerClient::StopTimer()
 {
 	TimerManager::Instance()->UnRegisterClient( this );
 }
 
-TimerClient::~TimerClient()
+se_sdk::TimerClient::~TimerClient()
 {
 	StopTimer();
 }
+
+#if !defined(_WIN32) && !defined(__APPLE__)
+// The Linux pump, reachable from OUTSIDE this binary. Same reasoning as
+// gmpi_pump_timers in gmpi_ui/helpers/Timer.cpp: Instance() is a static per
+// shared object, so a dlopen'd module's timers are only driven if the host
+// finds this symbol with dlsym and calls it on its tick.
+extern "C" __attribute__((visibility("default")))
+void se_sdk3_pump_timers(int elapsedMs)
+{
+	TimerManager::Instance()->Pump(elapsedMs);
+}
+#endif

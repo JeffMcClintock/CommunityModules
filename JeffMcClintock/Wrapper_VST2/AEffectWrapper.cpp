@@ -4,6 +4,7 @@
 #include "../shared/xplatform.h"
 
 #if defined(_WIN32)
+#include <objbase.h> // CoInitialize
 #include "NativeWindow_Win32.h"
 #endif
 

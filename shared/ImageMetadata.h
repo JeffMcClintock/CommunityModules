@@ -1,6 +1,7 @@
 #ifndef IMAGEMETADATA_H_INCLUDED
 #define IMAGEMETADATA_H_INCLUDED
 
+#include <memory>
 #include <vector>
 #include <algorithm>
 #include "../se_sdk3/Drawing.h"
@@ -89,8 +90,8 @@ struct FontMetadata
 	int size_;					// Classic font-size. Produces varying results on different platforms.
 	float bodyHeight_ = -1.0f;	// NEW: Produces text of consistant size (ascent+descent) on all platforms. -1 = ignore. Not supported on legacy SE pre May-2020.
 	bool bodyHeightDigitsOnly_ = false;
-	int pixelWidth_;			// original measurement in SynthEdit.
-	int pixelHeight_;
+	int pixelWidth_;			// SE 1.5 GDI-measured (width('8')+width('M'))/2. Populated from LegacyGdiMetrics table at load time.
+	int pixelHeight_;			// SE 1.5 GDI-measured (height('8')+height('M'))/2. Drives widget layout for legacy backward-compat fonts.
 	uint32_t color_;
 	uint32_t backgroundColor_;
 	int32_t vst3_vertical_offset_;
@@ -103,9 +104,9 @@ struct FontMetadata
 		category_(category)
 		,flags_(0)
 		, size_(12)
-		, pixelWidth_(8)
-		, pixelHeight_(12)
-		, color_(0xffffffff) // white is default for specified fonts (that exist in global.txt). Black is default for styles not found in global.txt 
+		, pixelWidth_(0)   // 0 = "not set, look up at end of parse"
+		, pixelHeight_(0)  // 0 = "not set, look up at end of parse"
+		, color_(0xffffffff) // white is default for specified fonts (that exist in global.txt). Black is default for styles not found in global.txt
 		, backgroundColor_(0) // transparent.
 		, vst3_vertical_offset_(0)
 	{}
@@ -117,10 +118,10 @@ struct FontMetadata
 		uint32_t color,
 		uint32_t backgroundColor,
 		int flags,
-		int pixelWidth, // original measurement in SynthEdit.
-		int pixelHeight, // original measurement in SynthEdit.
 		uint32_t vst3_vertical_offset,
-		bool pverticalSnapBackwardCompatibilityMode
+		bool pverticalSnapBackwardCompatibilityMode,
+		int pixelWidth = 0,    // 0 = look up in LegacyGdiMetrics table at parse end.
+		int pixelHeight = 0    // 0 = look up in LegacyGdiMetrics table at parse end.
 		) :
 		category_(category)
 		, flags_(flags)
@@ -188,7 +189,7 @@ struct FontMetadata
 		switch (flags_ & 0x200)
 		{
 		case TTL_ITALIC:
-			return GmpiDrawing::FontStyle::Oblique;
+			return GmpiDrawing::FontStyle::Italic;
 			break;
 
 		default:
@@ -226,9 +227,7 @@ struct FontMetadata
 		// terminal. does not work as a font. (not recognised)
 		// "Courier New" - uneven. Some sizes go up some go down. Leave alone.
 
-		int verticalAdjustmentHack; // (std::min)(4, textdata->pixelHeight_ / 10); //  GDI has whitespace at top. Direct2d Fits hard against top.
-									  //if (textdata->pixelHeight_ > 14) // ok for "MS Sans Serif", too little for others.
-									  //	verticalAdjustmentHack = 2;
+		int verticalAdjustmentHack; //  GDI has whitespace at top. Direct2d Fits hard against top.
 
 		if ( faceFamilies_[0] == "Arial")
 		{
@@ -252,16 +251,12 @@ struct FontMetadata
 
 struct SkinMetadata
 {
-	SkinMetadata() : defaultFont_("default")
-	{
-		defaultFont_.faceFamilies_.push_back("Arial");
-		defaultFont_.color_ = 0xff000000 | GmpiDrawing::Color::Black; // From SE.
-	}
+	SkinMetadata();
 	const FontMetadata* getFont(std::string category) const;
 	void Serialise(gmpi_sdk::mp_shared_ptr<gmpi::IProtectedFile2> stream);
 
-	std::vector<FontMetadata> fonts_;
-	FontMetadata defaultFont_;
+	std::vector<std::unique_ptr<FontMetadata>> fonts_; // need to be pointers (not members) to prevent invalidation of already handed-out pointers when a new skin is pushed back
+	std::unique_ptr<FontMetadata> defaultFont_;
 	std::string skinUri;
 };
 

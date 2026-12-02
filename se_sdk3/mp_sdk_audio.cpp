@@ -5,6 +5,11 @@
 #include "MpString.h"
 #include "../shared/unicode_conversion.h"
 
+#if !defined(_WIN32) && !defined(_Analysis_assume_)
+// _Analysis_assume_ is a MSVC static-analysis hint; make it a no-op off Windows.
+#define _Analysis_assume_(x) ((void)0)
+#endif
+
 using namespace gmpi;
 
 int32_t MpPluginBase::queryInterface( const gmpi::MpGuid& iid, void** returnInterface )
@@ -45,6 +50,9 @@ int32_t MpPluginBase::open()
 
 	return r;
 }
+
+#pragma warning( push )
+#pragma warning( disable : 6011 ) // Dereferencing NULL pointer 'e' (false flag)
 
 void MpBase::process( int32_t count, const gmpi::MpEvent* events )
 {
@@ -212,6 +220,7 @@ void MpBase2::process( int32_t count, const MpEvent* events )
 		}
 
 		// POST-PROCESS EVENT
+		_Analysis_assume_(next_event != nullptr); // analyzer hint only
 		do
 		{
 			postProcessEvent( next_event );
@@ -225,6 +234,8 @@ void MpBase2::process( int32_t count, const MpEvent* events )
 	}
 }
 
+#pragma warning( pop ) // Dereferencing NULL pointer 'e' (false flag)
+
 void MpPluginBase::processEvent( const MpEvent* e )
 {
 	switch(e->eventType)
@@ -235,7 +246,7 @@ void MpPluginBase::processEvent( const MpEvent* e )
 	case EVENT_PIN_STREAMING_STOP:
 	case EVENT_MIDI:
 		{
-			Pins_t::iterator it = pins_.find(e->parm1);
+			auto it = pins_.find(e->parm1);
 			if(it != pins_.end())
 			{
 				(*it).second->processEvent(e);
@@ -264,7 +275,7 @@ void MpPluginBase::preProcessEvent( const MpEvent* e )
 	case EVENT_MIDI:
 		{
 			// pin events redirect to pin
-			Pins_t::iterator it = pins_.find( e->parm1 );
+			auto it = pins_.find( e->parm1 );
 			if( it != pins_.end() )
 			{
 				(*it).second->preProcessEvent(e);
@@ -290,7 +301,7 @@ void MpPluginBase::postProcessEvent( const MpEvent* e )
 	case EVENT_PIN_STREAMING_STOP:
 	case EVENT_MIDI:
 		{
-			Pins_t::iterator it = pins_.find( e->parm1 );
+			auto it = pins_.find( e->parm1 );
 			if( it != pins_.end() )
 			{
 				(*it).second->postProcessEvent(e);
@@ -484,9 +495,9 @@ void MpPluginBase::initializePin( int PinId, MpPinBase &pin, MpBaseMemberPtr han
 	pin.initialize( this, PinId, handler );
 
 #if defined(_DEBUG)
-	std::pair< Pins_t::iterator, bool > r =
+	auto r =
 #endif
-    pins_.insert( std::pair<int,MpPinBase *>( PinId, &pin ) );
+		pins_.insert({ PinId, &pin });
 
 	assert( r.second && "Did you initializePin() with the same index twice?" );
 
@@ -497,7 +508,7 @@ void MpPluginBase::initializePin( int PinId, MpPinBase &pin, MpBaseMemberPtr han
 
 int32_t MpPluginBase::setBuffer( int32_t pinId, float* buffer )
 {
-	Pins_t::iterator it = pins_.find(pinId);
+	auto it = pins_.find(pinId);
 	if ( it != pins_.end() )
 	{
 		(*it).second->setBuffer(buffer);
@@ -516,6 +527,17 @@ void MidiOutPin::send(const unsigned char* data, int size, int blockPosition)
 		blockPosition = plugin_->getBlockPosition();
 	}
 	plugin_->getHost()->setPin(blockPosition, getId(), size, data);
+}
+
+void MidiOutPin::send(const unsigned char* data, size_t size, int blockPosition)
+{
+	assert( blockPosition >= -1 && "MIDI Out pin can't use negative timestamps" );
+	if( blockPosition == -1 )
+	{
+		assert( plugin_->blockPosExact_ && "err: Please use - midiPin.send( data, size, someBufferPosition );");
+		blockPosition = plugin_->getBlockPosition();
+	}
+	plugin_->getHost()->setPin(blockPosition, getId(), static_cast<int32_t>(size), data);
 }
 
 void AudioOutPin::setStreaming(bool isStreaming, int blockPosition)
@@ -730,7 +752,7 @@ void MpBase2::subProcessPreSleep( int sampleFrames )
 void MpPluginBase::onGraphStart()	// called on very first sample.
 {
 	// Send initial update on all output pins.
-	for( Pins_t::iterator it = pins_.begin() ; it != pins_.end() ; ++it )
+	for(auto it = pins_.begin() ; it != pins_.end() ; ++it )
 	{
 		MpPinBase* pin = (*it).second;
 		if( pin->getDirection() == MP_OUT )
@@ -796,7 +818,7 @@ void MpPluginBase::resetSleepCounter()
 void MpBase::wakeSubProcessAtLeastOnce()
 {
 	sleepCount_ = (std::max)(1, sleepCount_);
-	curSubProcess_ = saveSubProcess_;
+// no otherwise well disable subProcessPreSleep and will never sleep.	curSubProcess_ = saveSubProcess_;
 }
 
 #ifdef _DEBUG
@@ -804,7 +826,7 @@ void MpBase::wakeSubProcessAtLeastOnce()
 // Ensure it's safe to sleep and all output buffers are 'flat lined' (silent).
 void MpPluginBase::DebugVerifyOutputsConsistant()
 {
-	for (Pins_t::iterator it = pins_.begin(); it != pins_.end(); ++it)
+	for (auto it = pins_.begin(); it != pins_.end(); ++it)
 	{
 		auto op = dynamic_cast<AudioOutPin*>( (*it).second );
 		if (op)
@@ -853,12 +875,12 @@ std::string ProcessorHost::resolveFilename(std::wstring filenameW)
 	Get()->queryInterface(gmpi::MP_IID_HOST_EMBEDDED_FILE_SUPPORT, dspHost.asIMpUnknownPtr());
 	if (dspHost) // new way SE 1.5
 	{
-		const auto filename = JmUnicodeConversions::WStringToUtf8(filenameW);
+	const auto filename = JmUnicodeConversions::WStringToUtf8(filenameW);
 
-		gmpi_sdk::MpString fullFilename;
-		dspHost->resolveFilename(filename.c_str(), &fullFilename);
+	gmpi_sdk::MpString fullFilename;
+	dspHost->resolveFilename(filename.c_str(), &fullFilename);
 
-		return fullFilename.c_str();
+	return fullFilename.c_str();
 	}
 
 	// fallback to old method.

@@ -29,6 +29,7 @@
 #include "mp_sdk_gui2.h"
 #include "Drawing.h"
 #include "GraphHelpers.h"
+#include "DataToGraph.h"
 #define _USE_MATH_DEFINES
 #include <math.h>
 

@@ -37,6 +37,7 @@ using namespace GmpiGui;
 #include "mp_interface_wrapper.h"
 #include "it_enum_list.h"
 #include "../shared/string_utilities.h"
+#include "../shared/unicode_conversion.h"
 
 namespace GmpiGui
 {
@@ -59,10 +60,12 @@ namespace GmpiGui
 
 		inline PopupMenu(gmpi::IMpUnknown* guiHost)
 		{
+			/* what? why would this be assigned a SE_IID_GRAPHICS_HOST?
 			if (gmpi::MP_NOSUPPORT == guiHost->queryInterface(gmpi_gui::SE_IID_GRAPHICS_HOST, asIMpUnknownPtr()))
 			{
 				// throw?				return MP_NOSUPPORT;
 			}
+			*/
 		}
 
 		// see enum class MenuFlags.
@@ -72,9 +75,8 @@ namespace GmpiGui
 		}
 		inline void AddItem(std::wstring text, int32_t id, int32_t flags = 0)
 		{
-			std::wstring_convert<std::codecvt_utf8<wchar_t>> convert;
-
-			AddItem(convert.to_bytes(text).c_str(), id, flags);
+			const auto text8 = JmUnicodeConversions::WStringToUtf8(text);
+			AddItem(text8.c_str(), id, flags);
 		}
 		inline void ShowAsync(gmpi_gui::ICompletionCallback* returnCompletionHandler)
 		{
@@ -97,6 +99,50 @@ namespace GmpiGui
 		{
 			return Get()->GetSelectedId();
 		}
+	};
+
+	// Accepts context-menu items via IMpContextItemSink, and populates a popup menu with them.
+	// Also suppresses redundant separators
+	class ContextItemsSinkAdaptor : public gmpi::IMpContextItemSink
+	{
+		GmpiGui::PopupMenu contextMenu;
+		bool pendingSeperator = false;
+		bool is_empty = true;
+
+	public:
+		ContextItemsSinkAdaptor(GmpiGui::PopupMenu pcontextMenu) : contextMenu(pcontextMenu)
+		{
+		}
+
+		int32_t AddItem(const char* text, int32_t id, int32_t flags = 0) override
+		{
+			// suppress redundant or repeated separators.
+			if (0 != (flags & gmpi_gui::MP_PLATFORM_MENU_SEPARATOR))
+			{
+				pendingSeperator = !is_empty;
+			}
+			else
+			{
+				if (0 != (flags & gmpi_gui::MP_PLATFORM_SUB_MENU_END))
+				{
+					pendingSeperator = false;
+				}
+
+				if (pendingSeperator)
+				{
+					contextMenu.AddItem("", 0, gmpi_gui::MP_PLATFORM_MENU_SEPARATOR);
+					pendingSeperator = false;
+				}
+
+				contextMenu.AddItem(text, id, flags);
+				is_empty = false;
+			}
+
+			return gmpi::MP_OK;
+		}
+
+		GMPI_QUERYINTERFACE1(gmpi::MP_IID_CONTEXT_ITEMS_SINK, gmpi::IMpContextItemSink);
+		GMPI_REFCOUNT_NO_DELETE;
 	};
 
 	class TextEdit : public GmpiSdk::Internal::Object
@@ -180,7 +226,6 @@ namespace GmpiGui
 		}
 		inline void AddExtensionList(std::wstring extensions)
 		{
-			std::wstring_convert<std::codecvt_utf8<wchar_t>> convert;
 			it_enum_list it2(extensions);
 
 			if (it2.size() == 0)
@@ -191,7 +236,8 @@ namespace GmpiGui
 			{
 				for (it2.First(); !it2.IsDone(); ++it2)
 				{
-					AddExtension(convert.to_bytes((*it2)->text), "");
+					const auto text8 = JmUnicodeConversions::WStringToUtf8((*it2)->text);
+					AddExtension(text8, "");
 				}
 			}
 		}
@@ -323,7 +369,7 @@ namespace GmpiGui
 			return temp;
 		}
 
-		TextEdit createPlatformTextEdit(GmpiDrawing_API::MP1_RECT* rect)
+		TextEdit createPlatformTextEdit(/* const */ GmpiDrawing_API::MP1_RECT* rect)
 		{
 			TextEdit temp;
 			Get()->createPlatformTextEdit(rect, temp.GetAddressOf());

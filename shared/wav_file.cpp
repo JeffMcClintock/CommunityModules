@@ -1,53 +1,41 @@
-#define _SILENCE_ALL_CXX17_DEPRECATION_WARNINGS 1
 #include "wav_file.h"
 
 #include <algorithm>
-#include <climits>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include "se_filesystem.h"
+#include <span>
+#include <string_view>
 #include <vector>
-#include <sstream>
 #include <assert.h>
-#include <codecvt>
-#include <locale>
+#include <stdexcept>
 
-#ifndef WAVE_FORMAT_PCM
-#define WAVE_FORMAT_PCM     1
-#endif
+constexpr int32_t kFmtChunkSize = 16;
+constexpr int32_t kWaveHeaderSize = static_cast<int32_t>(sizeof(wave_file_header));
+constexpr int32_t kRiffHeaderOverhead = kWaveHeaderSize - 8;
 
-using namespace std;
+constexpr int32_t kPcm8BitOffset = 0x80;
+constexpr auto kValidBitDepths = std::to_array<unsigned int>({8, 16, 24, 32});
 
-struct wave_file_header
+constexpr std::string_view kRiffId = "RIFF";
+constexpr std::string_view kWaveId = "WAVE";
+constexpr std::string_view kFmtId  = "fmt ";
+constexpr std::string_view kDataId = "data";
+constexpr std::string_view kSmplId = "smpl";
+
+[[nodiscard]] bool chunkIdEquals(std::span<const char, 4> id, std::string_view expected)
 {
-	char chnk1_name[4];
-	int32_t chnk1_size;
-	char chnk2_name[4];
-	char chnk3_name[4];
-	int32_t chnk3_size;
-	uint16_t wFormatTag;
-	uint16_t nChannels;
-	int32_t nSamplesPerSec;
-	int32_t nAvgBytesPerSec;
-	uint16_t nBlockAlign;
-	uint16_t wBitsPerSample;
-	char chnk4_name[4];
-	int32_t chnk4_size;
-};
-
-#ifdef _WIN32
-std::wstring toOperatingSystemFilename(const std::string& filename)
-{
-	// Windows will fail to open UTF8 filenames, but will handle UTF16 OK.
-	static std::wstring_convert<std::codecvt_utf8<wchar_t> > convert;
-	return convert.from_bytes(filename);
+	return std::ranges::equal(id, expected);
 }
-#else
-std::string toOperatingSystemFilename(const std::string& filename)
+
+[[nodiscard]] se_fs::path toPath(const std::string& filename)
 {
-	return filename;
+	// In C++20, u8path is deprecated. Use char8_t iterator constructor instead.
+	auto p = reinterpret_cast<const char8_t*>(filename.data());
+	return se_fs::path(p, p + filename.size());
 }
-#endif
 
-
-// -- construction --
 
 // ---------------------------------------------------------------------------
 //	WavFile constructor from filename
@@ -55,14 +43,11 @@ std::string toOperatingSystemFilename(const std::string& filename)
 //!	Initialize an instance of WavFile by importing sample data from
 //!	the file having the specified filename or path.
 //!
-//!	\param filename is the name or path of an AIFF samples file
+//!	\param filename is the name or path of an wav file
 //
-WavFile::WavFile( const std::string & filename, int maxChannels, int extraInterpolationSamples) :
-	rate_( 1 ),		// rate will be overwritten on import
-    numchans_( 1 ),
-	numFrames_(0)
+WavFile::WavFile( const std::string & filename, int maxChannels, int extraInterpolationSamples)
 {
-	readWavData( filename, maxChannels, extraInterpolationSamples);
+    readWavData( filename, maxChannels, extraInterpolationSamples);
 }
 
 
@@ -76,7 +61,7 @@ WavFile::WavFile( const std::string & filename, int maxChannels, int extraInterp
 //!	signed integer samples of the specified size, in bits
 //!	(8, 16, 24, or 32).
 //!
-//!	\param filename is the name or path of the AIFF samples file
+//!	\param filename is the name or path of the wav file
 //!	to be created or overwritten.
 //!	\param bps is the number of bits per sample to store in the
 //!	samples file (8, 16, 24, or 32).If unspeicified, 16 bits
@@ -84,62 +69,58 @@ WavFile::WavFile( const std::string & filename, int maxChannels, int extraInterp
 //
 void WavFile::write( const std::string & filename, unsigned int bps )
 {
-	static const unsigned int ValidSizes[] = { 8, 16, 24, 32 };
-	if ( std::find(std::begin(ValidSizes), std::end(ValidSizes), bps ) == std::end(ValidSizes))
+	if (std::ranges::find(kValidBitDepths, bps) == kValidBitDepths.end())
 	{
-		throw( "Invalid bits-per-sample." );
+		throw std::runtime_error("Invalid bits-per-sample.");
 	}
 
 	{
 		bool floatFormat = bps == 32; // false for 16-bit PCM
 		int bits_per_sample = bps;
-		int n_channels = 1;
-		int sample_count = 0;
-		int sample_rate = (int) rate_;
-		float* src = 0;
+		int sample_rate = static_cast<int>(rate_);
+		float* src = nullptr;
 
-		sample_count = (int) samples_.size();
+		const auto sample_count = samples_.size() / numchans_;
 		src = samples_.data();
 
-		wave_file_header wav_head;
-		memcpy(wav_head.chnk1_name, "RIFF", 4);
-		memcpy(wav_head.chnk2_name, "WAVE", 4);
-		memcpy(wav_head.chnk3_name, "fmt ", 4);
-		memcpy(wav_head.chnk4_name, "data", 4);
+		wave_file_header wav_head{};
+		std::ranges::copy(kRiffId, wav_head.chnk1_name);
+		std::ranges::copy(kWaveId, wav_head.chnk2_name);
+		std::ranges::copy(kFmtId, wav_head.chnk3_name);
+		std::ranges::copy(kDataId, wav_head.chnk4_name);
 
 		if (floatFormat)
 		{
-			wav_head.wFormatTag = WAVE_FORMAT_IEEE_FLOAT;
+			wav_head.wFormatTag = kWaveFormatIeeeFloat;
 			bits_per_sample = 32;
 		}
 		else
 		{
-			wav_head.wFormatTag = WAVE_FORMAT_PCM;
+			wav_head.wFormatTag = kWaveFormatPcm;
 			bits_per_sample = bps;
 		}
 
-		wav_head.wBitsPerSample = bits_per_sample;
-		wav_head.chnk3_size = 16;
-		wav_head.nChannels = n_channels;
+		wav_head.wBitsPerSample = static_cast<uint16_t>(bits_per_sample);
+		wav_head.chnk3_size = kFmtChunkSize;
+		wav_head.nChannels = numchans_;
 		wav_head.chnk4_size = (int32_t)(sample_count * wav_head.wBitsPerSample / 8 * wav_head.nChannels);
-		wav_head.chnk1_size = wav_head.chnk4_size + 36;
+		wav_head.chnk1_size = wav_head.chnk4_size + kRiffHeaderOverhead;
 		wav_head.nSamplesPerSec = sample_rate;
 		wav_head.nAvgBytesPerSec = wav_head.nSamplesPerSec * wav_head.nChannels * wav_head.wBitsPerSample / 8;
 		wav_head.nBlockAlign = (wav_head.wBitsPerSample / 8) * wav_head.nChannels;
 
-		ofstream myfile;
-		myfile.open(toOperatingSystemFilename(filename), ios_base::out | ios_base::binary | ios_base::trunc);
+		std::ofstream myfile;
+		myfile.open(toPath(filename), std::ios_base::out | std::ios_base::binary | std::ios_base::trunc);
 		if (!myfile)
 		{
-			throw("Can't save wave file.");
+			throw std::runtime_error("Can't save wave file.");
 		}
 
-		myfile.write((char*)&wav_head, 44);
-		float* samples[2];
+		myfile.write(reinterpret_cast<char*>(&wav_head), kWaveHeaderSize);
+
+		std::vector<float*> samples;
 		for (int c = 0; c < wav_head.nChannels; ++c)
-		{
-			samples[c] = src;
-		}
+			samples.push_back(src + c * sample_count);
 
 		if (floatFormat)
 		{
@@ -147,9 +128,9 @@ void WavFile::write( const std::string & filename, unsigned int bps )
 			{
 				for (int c = 0; c < wav_head.nChannels; ++c)
 				{
-					float s = (float) *samples[c];
+				float s = static_cast<float>(*samples[c]);
 
-					myfile.write((char*)&s, sizeof(float));
+				myfile.write(reinterpret_cast<char*>(&s), sizeof(float));
 					samples[c]++;
 				}
 			}
@@ -157,16 +138,16 @@ void WavFile::write( const std::string & filename, unsigned int bps )
 		else
 		{
 			int bytesPerSample = bps / 8;
-			double multiplier = (double)( 1 << (bps - 1));
+			double multiplier = static_cast<double>(1u << (bps - 1));
 			int sample_int;
-			char* data = (char*)&sample_int;
+			char* data = reinterpret_cast<char*>(&sample_int);
 			int add = bps == 8 ? 128 : 0;
 			for (int i = 0; i < sample_count; ++i)
 			{
 				for (int c = 0; c < wav_head.nChannels; ++c)
 				{
 					double s = *samples[c];
-					sample_int = add + (int)(0.5 + s * multiplier);
+					sample_int = add + static_cast<int>(0.5 + s * multiplier);
 
 					myfile.write(data, bytesPerSample);
 					samples[c]++;
@@ -248,37 +229,34 @@ WavFile::samples( void ) const
 //
 void WavFile::readWavData( const std::string & filename, int maxChannels, int extraInterpolationSamples )
 {
-	ifstream myfile;
-	myfile.open(toOperatingSystemFilename(filename), ios_base::in | ios_base::binary);
+	std::ifstream myfile;
+	myfile.open(toPath(filename), std::ios_base::in | std::ios_base::binary);
 	if (!myfile)
 	{
-// not a bug.		throw("File not found, or corrupted.");
 		return;
 	}
 
-	MYWAVEFORMATEX waveheader;
-	char* wave_data = 0;
-	unsigned int wave_data_bytes;
-
-	memset(&waveheader, 0, sizeof(waveheader));
+    MYWAVEFORMATEX waveheader{};
+	std::vector<char> waveData;
+	std::size_t waveDataBytes{};
 
 	int chunkLength;
 	char chunkName[4];
-	myfile.read((char*)&chunkName, 4);
+	myfile.read(chunkName, 4);
 
-	if (chunkName[0] != 'R' || chunkName[1] != 'I' || chunkName[2] != 'F' || chunkName[3] != 'F') // RIFF.
+	if (!chunkIdEquals(chunkName, kRiffId))
 	{
-		throw("Input stream doesn't comply with the RIFF specification");
+		throw std::runtime_error("Input stream doesn't comply with the RIFF specification");
 		return;
 	}
 
-	myfile.read((char*)&chunkLength, 4);
+	myfile.read(reinterpret_cast<char*>(&chunkLength), 4);
 
 	// WAVE chunk.
-	myfile.read((char*)&chunkName, 4);
-	if (chunkName[0] != 'W' || chunkName[1] != 'A' || chunkName[2] != 'V' || chunkName[3] != 'E')
+	myfile.read(chunkName, 4);
+	if (!chunkIdEquals(chunkName, kWaveId))
 	{
-		throw( "Input stream doesn't comply with the WAVE specification");
+		throw std::runtime_error("Input stream doesn't comply with the WAVE specification");
 		return;
 	}
 
@@ -286,49 +264,61 @@ void WavFile::readWavData( const std::string & filename, int maxChannels, int ex
 	{
 		chunkName[0] = 0;
 		chunkLength = 0;
-		myfile.read((char*)&chunkName, 4);
-		myfile.read((char*)&chunkLength, 4);
+		myfile.read(chunkName, 4);
+		myfile.read(reinterpret_cast<char*>(&chunkLength), 4);
 
-		if (chunkName[0] == 'f' && chunkName[1] == 'm' && chunkName[2] == 't' && chunkName[3] == ' ') //  "fmt "
+		if (chunkLength < 0)
 		{
-			myfile.read((char*)&waveheader, (std::min)((size_t)chunkLength, sizeof(waveheader)));
-			if (waveheader.wBitsPerSample == 0) // this.SignificantBitsPerSample == 0)
+			throw std::runtime_error("Corrupt WAVE chunk length");
+		}
+
+		if (chunkIdEquals(chunkName, kFmtId))
+		{
+			myfile.read(reinterpret_cast<char*>(&waveheader), (std::min)(static_cast<size_t>(chunkLength), sizeof(waveheader)));
+			if (waveheader.wBitsPerSample == 0)
 			{
-				throw( "The input stream uses an unhandled SignificantBitsPerSample parameter");
+				throw std::runtime_error("The input stream uses an unhandled SignificantBitsPerSample parameter");
 				return;
 			}
 			if (chunkLength > sizeof(waveheader))
 			{
-				myfile.ignore(chunkLength - sizeof(waveheader));
+				myfile.ignore(static_cast<std::streamsize>(chunkLength - sizeof(waveheader)));
 			}
 		}
 		else
 		{
-			if (chunkName[0] == 'd' && chunkName[1] == 'a' && chunkName[2] == 't' && chunkName[3] == 'a') //  "data"
+			if (chunkIdEquals(chunkName, kDataId))
 			{
-				wave_data_bytes = chunkLength;
-				assert(wave_data == nullptr);
-				wave_data = new char[wave_data_bytes];
-				myfile.read(wave_data, wave_data_bytes);
+				waveDataBytes = static_cast<std::size_t>(chunkLength);
+				waveData.resize(waveDataBytes);
+				myfile.read(waveData.data(), static_cast<std::streamsize>(waveDataBytes));
 			}
 			else
 			{
 				// Next chunk.
-				myfile.ignore(chunkLength);
+				myfile.ignore(static_cast<std::streamsize>(chunkLength));
 			}
 		}
 	}
 
+	if (waveheader.nBlockAlign == 0 || waveDataBytes == 0)
+	{
+		samples_.clear();
+		numFrames_ = 0;
+		numchans_ = 0;
+		return;
+	}
+
 	rate_ = waveheader.nSamplesPerSec;
-	numFrames_ = wave_data_bytes / waveheader.nBlockAlign;
+	numFrames_ = static_cast<int>(waveDataBytes / waveheader.nBlockAlign);
 	numchans_ = std::min(maxChannels, (int)waveheader.nChannels);
-//	int channelsIgnored = waveheader.nChannels - numchans_;
 
 	int totalSamples = numchans_ * (numFrames_ + extraInterpolationSamples * 2);
 
 	samples_.assign(totalSamples, 0.0);
 
 	float* dest = samples_.data();
+	const auto waveDataView = std::span<const std::byte>(reinterpret_cast<const std::byte*>(waveData.data()), waveDataBytes);
 	{
 		for (unsigned int channel = 0; channel < numchans_; ++channel)
 		{
@@ -339,24 +329,19 @@ void WavFile::readWavData( const std::string & filename, int maxChannels, int ex
 
 			switch (waveheader.wFormatTag)
 			{
-			case WAVE_FORMAT_PCM:
+			case kWaveFormatPcm:
 			{
 				switch (waveheader.wBitsPerSample)
 				{
 				case 8:
 				{
-					//for (int i = 0; i < numFrames_; ++i)
-					//{
-					//	*dest++ = multiplier * (((unsigned char*)wave_data)[j] - 128.0f);
-					//	j += waveheader.nChannels;
-					//}
 
 					constexpr float toFloatMultiplier = 1.f / (1 << 7);
 
-					auto i8 = ((unsigned char*)wave_data) + channel;
+					auto i8 = reinterpret_cast<const unsigned char*>(waveDataView.data()) + channel;
 					for (int i = 0; i < numFrames_; ++i)
 					{
-						int32_t s = *i8 - 0x80;
+						int32_t s = static_cast<int32_t>(*i8) - kPcm8BitOffset;
 						*dest++ = toFloatMultiplier * s;
 						i8 += waveheader.nChannels;
 					}
@@ -365,15 +350,9 @@ void WavFile::readWavData( const std::string & filename, int maxChannels, int ex
 
 				case 16:
 				{
-					//for (int i = 0; i < numFrames_; ++i)
-					//{
-					//	*dest++ = multiplier * ((short*)wave_data)[j];
-					//	j += waveheader.nChannels;
-					//}
-
 					constexpr float toFloatMultiplier = 1.f / (1 << 15);
 
-					auto i16 = ((int16_t*)wave_data) + channel;
+					auto i16 = reinterpret_cast<const int16_t*>(waveDataView.data()) + channel;
 					for (int i = 0; i < numFrames_; ++i)
 					{
 						*dest++ = toFloatMultiplier * *i16;
@@ -385,18 +364,10 @@ void WavFile::readWavData( const std::string & filename, int maxChannels, int ex
 				case 24:
 				{
 					constexpr int sampleBytes = 3;
-					//unsigned char* src = (unsigned char*)wave_data + sampleBytes * channel;
-
-					//for (int i = 0; i < numFrames_; ++i)
-					//{
-					//	int intSample = (src[0] << 8) + (src[1] << 16) + (src[2] << 24);
-					//	*dest++ = multiplier * intSample;
-					//	src += sampleBytes * waveheader.nChannels;
-					//}
 
 					constexpr float toFloatMultiplier = 1.f / (1 << 31);
 
-					auto i24 = ((unsigned char*)wave_data) + sampleBytes * channel;
+					auto i24 = reinterpret_cast<const unsigned char*>(waveDataView.data()) + sampleBytes * channel;
 					for (int i = 0; i < numFrames_; ++i)
 					{
 						const int32_t t = (i24[0] << 8) + (i24[1] << 16) + (i24[2] << 24);
@@ -408,15 +379,9 @@ void WavFile::readWavData( const std::string & filename, int maxChannels, int ex
 
 				case 32:
 				{
-					//for (int i = 0; i < numFrames_; ++i)
-					//{
-					//	*dest++ = multiplier * ((int32_t*)wave_data)[j];
-					//	j += waveheader.nChannels;
-					//}
-
 					constexpr float toFloatMultiplier = 1.f / (1 << 31);
 
-					auto i32 = ((int32_t*)wave_data) + channel;
+					auto i32 = reinterpret_cast<const int32_t*>(waveDataView.data()) + channel;
 					for (int i = 0; i < numFrames_; ++i)
 					{
 						*dest++ = toFloatMultiplier * *i32;
@@ -427,7 +392,6 @@ void WavFile::readWavData( const std::string & filename, int maxChannels, int ex
 
 				default:
 				{
-					//					message(L"This WAVE file format is not supported.  Convert it to 16 bit uncompressed mono or stereo.");
 				}
 
 				}
@@ -435,16 +399,10 @@ void WavFile::readWavData( const std::string & filename, int maxChannels, int ex
 
 			break;
 
-			case 03: // WAVE_FORMAT_IEEE_FLOAT:
+		case kWaveFormatIeeeFloat:
 				if (waveheader.wBitsPerSample == 32)
 				{
-					//for (int i = 0; i < numFrames_; ++i)
-					//{
-					//	*dest++ = ((float*)wave_data)[j];
-					//	j += waveheader.nChannels;
-					//}
-
-					auto f32 = ((float*)wave_data) + channel;
+					auto f32 = reinterpret_cast<const float*>(waveDataView.data()) + channel;
 					for (int i = 0; i < numFrames_; ++i)
 					{
 						*dest++ = *f32;
@@ -454,13 +412,11 @@ void WavFile::readWavData( const std::string & filename, int maxChannels, int ex
 				break;
 
 			default:
-				//		message(L"This WAVE file format is not supported.  Convert it to PCM or Float.");
 				;
 			};
 		}
 	}
 
-	delete[] wave_data;
 }
 
 std::unique_ptr<WavFileCursor> WavFileStreaming::open(const std::string& pfilename)
@@ -469,92 +425,82 @@ std::unique_ptr<WavFileCursor> WavFileStreaming::open(const std::string& pfilena
 
 	wavedata_offset = std::streampos(-1);
 	totalSampleFrames = 0;
-	memset(&waveheader, 0, sizeof(waveheader));
-	memset(&m_sampler_data, 0, sizeof(m_sampler_data));
+	waveheader = {};
+	m_sampler_data = {};
 
-	ifstream myfile;
-	myfile.open(toOperatingSystemFilename(filename), ios_base::in | ios_base::binary);
+	std::ifstream myfile;
+	myfile.open(toPath(filename), std::ios_base::in | std::ios_base::binary);
 	if (!myfile)
 	{
-		// not a bug.		throw("File not found, or corrupted.");
 		return nullptr;
 	}
 
 	unsigned int chunkLength;
 	char chunkName[4];
-	myfile.read((char*)&chunkName, 4);
+	myfile.read(chunkName, 4);
 
-	if (chunkName[0] != 'R' || chunkName[1] != 'I' || chunkName[2] != 'F' || chunkName[3] != 'F') // RIFF.
+	if (!chunkIdEquals(chunkName, kRiffId))
 	{
-		throw("Input stream doesn't comply with the RIFF specification");
-		return nullptr;
+		throw std::runtime_error("Input stream doesn't comply with the RIFF specification");
 	}
 
-	myfile.read((char*)&chunkLength, 4);
+	myfile.read(reinterpret_cast<char*>(&chunkLength), 4);
 
 	// WAVE chunk.
-	myfile.read((char*)&chunkName, 4);
-	if (chunkName[0] != 'W' || chunkName[1] != 'A' || chunkName[2] != 'V' || chunkName[3] != 'E')
+	myfile.read(chunkName, 4);
+	if (!chunkIdEquals(chunkName, kWaveId))
 	{
-		throw("Input stream doesn't comply with the WAVE specification");
-		return nullptr;
+		throw std::runtime_error("Input stream doesn't comply with the WAVE specification");
 	}
 
 	while (!myfile.eof())
 	{
 		chunkName[0] = 0;
 		chunkLength = 0;
-		myfile.read((char*)&chunkName, 4);
-		myfile.read((char*)&chunkLength, 4);
+		myfile.read(chunkName, 4);
+		myfile.read(reinterpret_cast<char*>(&chunkLength), 4);
 
-		if (chunkName[0] == 'f' && chunkName[1] == 'm' && chunkName[2] == 't' && chunkName[3] == ' ') //  "fmt "
+		if (chunkIdEquals(chunkName, kFmtId))
 		{
 			const size_t expectedSize = sizeof(waveheader);
-			myfile.read((char*)&waveheader, (std::min)((size_t)chunkLength, expectedSize));
+			myfile.read(reinterpret_cast<char*>(&waveheader), (std::min)(static_cast<size_t>(chunkLength), expectedSize));
 			if (waveheader.wBitsPerSample == 0)
 			{
-				throw("The input stream uses an unhandled SignificantBitsPerSample parameter");
-				return nullptr;
+				throw std::runtime_error("The input stream uses an unhandled SignificantBitsPerSample parameter");
 			}
 
-			// Float wave sample should be 32 bit, hovever cooledit 96 saves
+			// Float wave sample should be 32 bit, however cooledit 96 saves
 			// waves as 16 bit INTEGERS (and uses headertag FLOAT, confused?)
-			if (waveheader.wFormatTag == 0x0003 /*WAVE_FORMAT_IEEE_FLOAT*/ && waveheader.wBitsPerSample < 32)
+			if (waveheader.wFormatTag == kWaveFormatIeeeFloat && waveheader.wBitsPerSample < 32)
 			{
-				waveheader.wFormatTag = WAVE_FORMAT_PCM;
+				waveheader.wFormatTag = kWaveFormatPcm;
 			}
 
 			if (chunkLength > expectedSize)
 			{
-				myfile.ignore(chunkLength - expectedSize);
+				myfile.ignore(static_cast<std::streamsize>(chunkLength - expectedSize));
 			}
 		}
 		else
 		{
-			if (chunkName[0] == 'd' && chunkName[1] == 'a' && chunkName[2] == 't' && chunkName[3] == 'a') //  "data"
+			if (chunkIdEquals(chunkName, kDataId))
 			{
 				totalSampleFrames = chunkLength / waveheader.nBlockAlign;
 
 				// note fileposition of first sample.
 				wavedata_offset = myfile.tellg();
 
-				/* read immediate.
-				assert(wave_data == nullptr);
-				wave_data = new char[wave_data_bytes];
-				myfile.read(wave_data, wave_data_bytes);
-				*/
-
-				myfile.ignore(chunkLength);
+				myfile.ignore(static_cast<std::streamsize>(chunkLength));
 			}
 			else
 			{
-				if (chunkName[0] == 's' && chunkName[1] == 'm' && chunkName[2] == 'p' && chunkName[3] == 'l') //  "smpl"
+				if (chunkIdEquals(chunkName, kSmplId))
 				{
 					const size_t expectedSize = sizeof(m_sampler_data);
-					myfile.read((char*)&m_sampler_data, (std::min)((size_t)chunkLength, expectedSize));
+					myfile.read(reinterpret_cast<char*>(&m_sampler_data), (std::min)(static_cast<size_t>(chunkLength), expectedSize));
 					if (chunkLength > expectedSize)
 					{
-						myfile.ignore(chunkLength - expectedSize);
+						myfile.ignore(static_cast<std::streamsize>(chunkLength - expectedSize));
 					}
 
 					// cope with corrupt files
@@ -566,7 +512,7 @@ std::unique_ptr<WavFileCursor> WavFileStreaming::open(const std::string& pfilena
 				else
 				{
 					// Next chunk.
-					myfile.ignore(chunkLength);
+					myfile.ignore(static_cast<std::streamsize>(chunkLength));
 				}
 			}
 		}
@@ -574,26 +520,23 @@ std::unique_ptr<WavFileCursor> WavFileStreaming::open(const std::string& pfilena
 
 	switch (waveheader.wFormatTag)
 	{
-	case WAVE_FORMAT_PCM:
+	case kWaveFormatPcm:
 		if (waveheader.wBitsPerSample != 8 && waveheader.wBitsPerSample != 16 && waveheader.wBitsPerSample != 24 && waveheader.wBitsPerSample != 32)
 		{
-			throw("This WAVE file format is not supported.  Convert it to 16 bit uncompressed mono or stereo.");
-			return nullptr;
+			throw std::runtime_error("This WAVE file format is not supported.  Convert it to 16 bit uncompressed mono or stereo.");
 		}
 
 		break;
 
-	case WAVE_FORMAT_IEEE_FLOAT:
+	case kWaveFormatIeeeFloat:
 		if (waveheader.wBitsPerSample != 32 ) //&& waveheader.wBitsPerSample != 64)
 		{
-			throw("This WAVE file format is not supported.  Convert it to 16 bit uncompressed mono or stereo.");
-			return nullptr;
+			throw std::runtime_error("This WAVE file format is not supported.  Convert it to 16 bit uncompressed mono or stereo.");
 		}
 		break;
 
 	default:
-		throw("This WAVE file format is not supported.  Convert it to PCM or Float");
-		return nullptr;
+		throw std::runtime_error("This WAVE file format is not supported.  Convert it to PCM or Float");
 	};
 
 	if (totalSampleFrames == 0 || wavedata_offset == std::streampos(-1))
@@ -605,7 +548,7 @@ std::unique_ptr<WavFileCursor> WavFileStreaming::open(const std::string& pfilena
 void WavFileCursor::DiskSamplesToBuffer(MYWAVEFORMATEX& waveheader, int sampleReadCount, float* dest)
 {
 	{
-		auto readBytes = sampleReadCount * waveheader.wBitsPerSample / 8;
+		const auto readBytes = static_cast<std::streamsize>(sampleReadCount) * waveheader.wBitsPerSample / 8;
 
 		// TODO for float, just read direct into buffer, for int32, read indirect, then convert in-place.
 		myfile.clear();
@@ -619,7 +562,7 @@ void WavFileCursor::DiskSamplesToBuffer(MYWAVEFORMATEX& waveheader, int sampleRe
 	// convert samples
 	switch (waveheader.wFormatTag)
 	{
-		case WAVE_FORMAT_PCM:
+	case kWaveFormatPcm:
 		{
 			switch (waveheader.wBitsPerSample)
 			{
@@ -627,10 +570,10 @@ void WavFileCursor::DiskSamplesToBuffer(MYWAVEFORMATEX& waveheader, int sampleRe
 			{
 				constexpr float toFloatMultiplier = 1.f / (1 << 7);
 
-				auto i8 = (unsigned char*)source;
+			auto i8 = reinterpret_cast<const unsigned char*>(source);
 				while (c-- > 0)
 				{
-					int32_t s = *i8++ - 0x80;
+				int32_t s = static_cast<int32_t>(*i8++) - 0x80;
 					*dest++ = toFloatMultiplier * s;
 				}
 			}
@@ -640,7 +583,7 @@ void WavFileCursor::DiskSamplesToBuffer(MYWAVEFORMATEX& waveheader, int sampleRe
 			{
 				constexpr float toFloatMultiplier = 1.f / (1 << 15);
 
-				auto i16 = (int16_t*)source;
+			auto i16 = reinterpret_cast<const int16_t*>(source);
 				while (c-- > 0)
 				{
 					*dest++ = toFloatMultiplier * *i16++;
@@ -652,12 +595,12 @@ void WavFileCursor::DiskSamplesToBuffer(MYWAVEFORMATEX& waveheader, int sampleRe
 			{
 				constexpr float toFloatMultiplier = 1.f / (1 << 31);
 
-				auto i24 = (unsigned char*)source;
+			auto i24 = reinterpret_cast<const unsigned char*>(source);
 				while (c-- > 0)
 				{
 					const int32_t t = (i24[0] << 8) + (i24[1] << 16) + (i24[2] << 24);
-					*dest++ = toFloatMultiplier * t;
-					i24 += 3;
+				*dest++ = toFloatMultiplier * t;
+				i24 += 3;
 				}
 			}
 			break;
@@ -666,7 +609,7 @@ void WavFileCursor::DiskSamplesToBuffer(MYWAVEFORMATEX& waveheader, int sampleRe
 			{
 				constexpr float toFloatMultiplier = 1.f / (1 << 31);
 
-				auto i32 = (int32_t*)source;
+			auto i32 = reinterpret_cast<const int32_t*>(source);
 				while (c-- > 0)
 				{
 					*dest++ = toFloatMultiplier * *i32++;
@@ -678,9 +621,9 @@ void WavFileCursor::DiskSamplesToBuffer(MYWAVEFORMATEX& waveheader, int sampleRe
 		}
 		break;
 
-		case WAVE_FORMAT_IEEE_FLOAT:
+		case kWaveFormatIeeeFloat:
 		{
-			auto f32 = (float*)source;
+		auto f32 = reinterpret_cast<const float*>(source);
 			while (c-- > 0)
 			{
 				*dest++ = *f32++;
@@ -715,7 +658,7 @@ std::tuple<const float*, int> WavFileCursor::GetMoreSamples(bool gate)
 		samplePosition = sampleData->m_sampler_data.Loops[0].dwStart * ChannelsCount();
 		int64_t advanceBytes = sampleData->waveheader.nBlockAlign * (samplePosition / ChannelsCount());
 		myfile.seekg(sampleData->wavedata_offset);
-		myfile.seekg(advanceBytes, ios_base::cur);
+		myfile.seekg(advanceBytes, std::ios_base::cur);
 
 		// Keep half of the buffered samples from before the loop end,
 		// but write over right-hand side of loop point with samples from start of loop.
@@ -757,7 +700,6 @@ std::tuple<const float*, int> WavFileCursor::GetMoreSamples(bool gate)
     {
         // Read samples off disk.
         auto dest = buffer.data() + bufferWriteStart;
-        // _RPT1(_CRT_WARN, "DiskSamplesToBuffer %d\n", static_cast<int>(sampleReadCount));
         DiskSamplesToBuffer(sampleData->waveheader, static_cast<int>(sampleReadCount), dest);
     }
 	auto returnData = buffer.data() + overlapSamples;
@@ -788,10 +730,10 @@ WavFileCursor::WavFileCursor(WavFileStreaming* pfile) : sampleData(pfile)
 
 	if (sampleData->m_sampler_data.cSampleLoops > 0)
 	{
-		loopEndMarker = sampleData->m_sampler_data.Loops[0].dwEnd * ChannelsCount();
+	loopEndMarker = sampleData->m_sampler_data.Loops[0].dwEnd * ChannelsCount();
 	}
 
-	myfile.open(toOperatingSystemFilename(sampleData->filename), ios_base::in | ios_base::binary);
+	myfile.open(toPath(sampleData->filename), std::ios_base::in | std::ios_base::binary);
 }
 
 void WavFileCursor::Reset()

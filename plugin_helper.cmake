@@ -1,3 +1,15 @@
+# Linux: name the module Foo.sem (not libFoo.sem) and put its XML beside it, where the scanner looks.
+function(se_linux_module TARGET XML_FILE)
+    if(UNIX AND NOT APPLE)
+        set_target_properties(${TARGET} PROPERTIES PREFIX "")
+        add_custom_command(TARGET ${TARGET} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${CMAKE_CURRENT_SOURCE_DIR}/${XML_FILE}"
+                "$<TARGET_FILE:${TARGET}>.xml"
+            VERBATIM)
+    endif()
+endfunction()
+
 # include the standard source code files in the plugin, includes the sdk and plugin itself
 # DSP and Gui and XML file names are generated from the project name
 macro(
@@ -86,6 +98,7 @@ endif()
 
 set_property(TARGET ${PROJECT_NAME} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set_target_properties(${PROJECT_NAME} PROPERTIES SUFFIX ".sem")
+se_linux_module(${PROJECT_NAME} ${PROJECT_NAME}.xml)
 
 if(WIN32)
 target_link_options(${PROJECT_NAME} PRIVATE "/SUBSYSTEM:WINDOWS")
@@ -181,6 +194,7 @@ if(APPLE)
 endif()
 
 set_target_properties(${BUILD_GMPI_PLUGIN_PROJECT_NAME} PROPERTIES SUFFIX ".sem")
+se_linux_module(${BUILD_GMPI_PLUGIN_PROJECT_NAME} ${BUILD_GMPI_PLUGIN_PROJECT_NAME}.xml)
 
 if(WIN32)
 target_link_options(${BUILD_GMPI_PLUGIN_PROJECT_NAME} PRIVATE "/SUBSYSTEM:WINDOWS")

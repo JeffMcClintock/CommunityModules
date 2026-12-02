@@ -1,13 +1,9 @@
 #include "FileWatcher.h"
-#include "../shared/string_utilities.h"
-#include "../shared/it_enum_list.h"
-#include "../shared/string_utilities.h"
-#include "../se_sdk3/MpString.h"
 #include <thread>
 
-using namespace std;
-using namespace gmpi;
-using namespace gmpi_sdk;
+#if defined(__APPLE__)
+#include "CoreFoundation/CoreFoundation.h"
+#endif
 
 namespace file_watcher
 {
@@ -22,7 +18,7 @@ namespace file_watcher
 
 		eventHandles[0] = stopEvent;
 
-		_tsplitpath_s(fullPath.c_str(), lpDrive, 4, NULL, 0, lpFile, _MAX_FNAME, lpExt, _MAX_EXT);
+		_tsplitpath_s(fullPath.c_str(), lpDrive, 4, nullptr, 0, lpFile, _MAX_FNAME, lpExt, _MAX_EXT);
 
 		lpDrive[2] = (TCHAR)'\\';
 		lpDrive[3] = (TCHAR)'\0';
@@ -41,7 +37,7 @@ namespace file_watcher
 		}
 
 		// Make a final validation check on our handles.
-		if(eventHandles[0] == NULL || eventHandles[1] == NULL)
+		if(eventHandles[0] == nullptr || eventHandles[1] == nullptr)
 		{
 			printf("\n ERROR: Unexpected NULL from FindFirstChangeNotification.\n");
 			return;
@@ -133,24 +129,21 @@ void fse_handle_events(
     // https://github.com/fsevents/fsevents/blob/master/src/rawfsevents.c
     void WatchDirectoryPrivate(int stopEvent_todo, platform_string fullPath, std::function<void()>& callback)
     {
-//        strncpy(watcher->path, path, PATH_MAX);
-//        watcher->handler = handler;
-//        watcher->context = context;
         auto loop = CFRunLoopGetCurrent();
         CFRunLoopPerformBlock(loop, kCFRunLoopDefaultMode, ^(){
                 
             //          if (hookstart)
             //              hookstart(watcher->context);
             void* info = (void*) &callback;
-            FSEventStreamContext streamcontext = { 0, info, NULL, NULL, NULL };
+            FSEventStreamContext streamcontext = { 0, info, nullptr, nullptr, nullptr };
                 
-            CFStringRef dirs[] = { CFStringCreateWithCString(NULL, fullPath.c_str(), kCFStringEncodingUTF8) };
+            CFStringRef dirs[] = { CFStringCreateWithCString(nullptr, fullPath.c_str(), kCFStringEncodingUTF8) };
                 
             auto stream = FSEventStreamCreate(
-                    NULL,
+                    nullptr,
                     &fse_handle_events,
                     &streamcontext,
-                    CFArrayCreate(NULL, (const void **)&dirs, 1, NULL),
+                    CFArrayCreate(nullptr, (const void **)&dirs, 1, nullptr),
                     kFSEventStreamEventIdSinceNow,
                     (CFAbsoluteTime) 0.1,
                     kFSEventStreamCreateFlagNone | kFSEventStreamCreateFlagWatchRoot | kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes
@@ -169,7 +162,7 @@ void fse_handle_events(
 	{
 #if defined(_WIN32)
 		//_RPT1(_CRT_WARN, "FileWatcher::Start(%S)\n", fullPath.c_str());
-		stopEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
+		stopEvent = CreateEvent(nullptr, TRUE, FALSE, nullptr);
 
 		backgroundThread = std::thread(
             [stopEvent=stopEvent, fullPath, pCallback]
@@ -194,7 +187,6 @@ void fse_handle_events(
 	FileWatcher::~FileWatcher()
 	{
 #if defined(_WIN32)
-//		_RPT0(_CRT_WARN, "~FileWatcher()\n");
 		SetEvent(stopEvent);    // ask thread to stop
 
 		if (backgroundThread.joinable())

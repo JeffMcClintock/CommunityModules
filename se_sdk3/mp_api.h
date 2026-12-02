@@ -79,6 +79,7 @@
 	return gmpi::MP_NOSUPPORT; \
 }
 
+#ifndef GMPI_REFCOUNT
 #define GMPI_REFCOUNT int32_t refCount2_ = 1; \
 	virtual int32_t MP_STDCALL addRef() override \
 { \
@@ -92,7 +93,7 @@
 	return 0; \
 	} \
 	return refCount2_; \
-} \
+}
 
 #define GMPI_REFCOUNT_NO_DELETE	\
 	virtual int32_t MP_STDCALL addRef() override \
@@ -102,7 +103,8 @@
 	virtual int32_t MP_STDCALL release() override \
 { \
 	return 1; \
-} \
+}
+#endif
 
 #define GMPI_QUERYINTERFACE2( INTERFACE_IID, CLASS_NAME, BASE_CLASS ) \
 	virtual int32_t MP_STDCALL queryInterface(const gmpi::MpGuid& iid, void** returnInterface) override \
@@ -115,7 +117,7 @@
 	return gmpi::MP_OK; \
 } \
 return BASE_CLASS::queryInterface(iid, returnInterface); \
-} \
+}
 
 /*
 // Same but for stack-based object (no delete when refcount goes zero)
@@ -442,7 +444,7 @@ public:
 
 enum MP_PinDirection{ MP_IN, MP_OUT };
 
-enum MP_PinDatatype{ MP_ENUM=0, MP_STRING=1, MP_MIDI=2, MP_FLOAT64, MP_BOOL=4, MP_AUDIO=5, MP_FLOAT32=6, MP_INT32=8, MP_INT64=9, MP_BLOB=10, MP_STRING_UTF8=12, MP_BLOB2 };
+enum MP_PinDatatype{ MP_ENUM=0, MP_STRING=1, MP_MIDI=2, MP_FLOAT64, MP_BOOL=4, MP_AUDIO=5, MP_FLOAT32=6, MP_INT32=8, MP_INT64=9, MP_BLOB=10, MP_STRING_UTF8=12, MP_OBJECT };
 
 // SynthEdit imbedded file.
 class IProtectedFile
@@ -461,7 +463,7 @@ enum MP_ProtectedFileSeekType{ PFST_BEGIN = 0, PFST_CURRENT = 1, PFST_END = 2 };
 class IProtectedFile2 : public IMpUnknown
 {
 public:
-	virtual int32_t MP_STDCALL read(void* buffer, int64_t size, int64_t* returnBytesRead = 0) = 0;
+	virtual int32_t MP_STDCALL read(void* buffer, int64_t size, int64_t* returnBytesRead = nullptr) = 0;
 	virtual int32_t MP_STDCALL seek(int64_t distanceToMove, int32_t moveMethod, int64_t* newStreamPosition) = 0;
 	virtual int32_t MP_STDCALL getSize(int64_t* returnValue) = 0;
 };
@@ -790,7 +792,7 @@ static const MpGuid MP_IID_UI_HOST2 =
 { 0xde009d92, 0xe281, 0x4f92, { 0x99, 0x96, 0x20, 0xf, 0x49, 0x69, 0x0, 0x28 } };
 
 enum FieldType {
-	MP_FT_VALUE
+	  MP_FT_VALUE
 	, MP_FT_SHORT_NAME
 	, MP_FT_LONG_NAME
 	, MP_FT_MENU_ITEMS
@@ -802,10 +804,12 @@ enum FieldType {
 	, MP_FT_IGNORE_PROGRAM_CHANGE
 	, MP_FT_PRIVATE
 	, MP_FT_AUTOMATION				// int
-	, MP_FT_AUTOMATION_SYSEX			// STRING
+	, MP_FT_AUTOMATION_SYSEX		// STRING
 	, MP_FT_DEFAULT					// same type as parameter
-	, MP_FT_GRAB						// (mouse down) bool
+	, MP_FT_GRAB					// (mouse down) bool
 	, MP_FT_NORMALIZED				// float
+	, MP_FT_STATEFUL				// bool
+	, MP_FT_HINT					// std::string
 };
 
 class IMpParameterObserver : public IMpUnknown
@@ -987,18 +991,18 @@ namespace gmpi_sdk
 	template<class wrappedObjT>
 	class mp_shared_ptr
 	{
-		wrappedObjT* obj;
+        wrappedObjT* obj{};
 
 	public:
-		mp_shared_ptr() : obj(0)
+		mp_shared_ptr()
 		{
 		}
 
-		explicit mp_shared_ptr(wrappedObjT* newobj) : obj(0)
+		explicit mp_shared_ptr(wrappedObjT* newobj)
 		{
 			Assign(newobj);
 		}
-		mp_shared_ptr(const mp_shared_ptr<wrappedObjT>& value) : obj(0)
+		mp_shared_ptr(const mp_shared_ptr<wrappedObjT>& value)
 		{
 			Assign(value.obj);
 		}
@@ -1061,14 +1065,14 @@ namespace gmpi_sdk
 		}
 		void** asIMpUnknownPtr()
 		{
-			assert(obj == 0); // Free it before you re-use it!
+			assert(obj == nullptr); // Free it before you re-use it!
 							  //			return reinterpret_cast<void**>(&obj);
 			return reinterpret_cast<void**>(&obj);
 		}
 
 		bool isNull()
 		{
-			return obj == 0;
+			return obj == nullptr;
 		}
 
 	private:

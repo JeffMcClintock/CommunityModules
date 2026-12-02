@@ -79,3 +79,4 @@ endif()
 
 # TODO need this set on mac dll, else SE can't scan it.
 set_target_properties(${PROJECT_NAME} PROPERTIES SUFFIX ".sem")
+se_linux_module(${PROJECT_NAME} ${PROJECT_NAME}.xml)

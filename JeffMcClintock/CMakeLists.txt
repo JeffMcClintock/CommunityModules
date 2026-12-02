@@ -20,7 +20,11 @@ add_subdirectory(RepaintDiag)
 add_subdirectory(SignalLogger)
 add_subdirectory("test")
 add_subdirectory("Unison")
-add_subdirectory(Wrapper_VST3)
+
+# not ported to Linux yet (needs an X11 editor window; SynthEdit there is Wayland)
+if(WIN32 OR APPLE)
+	add_subdirectory(Wrapper_VST3)
+endif()
 
 # sample player 3 has it's own independant cmake:
 add_subdirectory(SamplePlayer3)

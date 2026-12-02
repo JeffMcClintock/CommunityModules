@@ -2,12 +2,16 @@
 
 #include <vector>
 #include <list>
+#include <assert.h>
 
 /*
 This class provides a programmable timer for creating animation effects.
 NOTE: all instances of the module share the same timer, and therefore the same timer interval.
 */
 
+// place this in a namespace to prevent ambiguity with GMPI-UI TimerClient
+namespace se_sdk
+{
 class TimerClient
 {
 public:
@@ -22,8 +26,9 @@ public:
 	void SetTimerIntervalMs( int periodMilliSeconds );
 	void StartTimer();
 };
+}
 
-typedef std::vector<class TimerClient*> clientContainer_t;
+typedef std::vector<se_sdk::TimerClient*> clientContainer_t;
 
 namespace se_sdk_timers
 {
@@ -35,14 +40,29 @@ namespace se_sdk_timers
     
 class Timer
 {
+#ifdef _DEBUG
+	inline static int debugNextId = 0;
+#endif
+
 public:
 	timer_id_t idleTimer_ = {};
 	int periodMilliSeconds;
 	clientContainer_t clients_;
+#ifdef _DEBUG
+	int debugId = -1;
+	inline static int troublesomClientId = -1; // set this to locate the troublesome client.
+#endif
+
+	int pendingMs = 0; // elapsed-time accumulator for host-pumped timers (see TimerManager::Pump).
 
 	Timer(int pPeriodMilliSeconds = 50) :
 		periodMilliSeconds(pPeriodMilliSeconds)
-	{}
+#ifdef _DEBUG
+		, debugId(debugNextId++)
+#endif
+	{
+		assert(debugId != troublesomClientId);
+	}
 	void Start();
 	void Stop();
 	void OnTimer();
@@ -59,17 +79,25 @@ class TimerManager
 public:
 	TimerManager();
 	static TimerManager* Instance();
-	void RegisterClient(TimerClient* client, int periodMilliSeconds);
+	void RegisterClient(se_sdk::TimerClient* client, int periodMilliSeconds);
 
-	void RegisterClient(TimerClient* client)
+	void RegisterClient(se_sdk::TimerClient* client)
 	{
 		RegisterClient(client, interval_);
 	}
-	void UnRegisterClient( TimerClient* client );
+	void UnRegisterClient(se_sdk::TimerClient* client );
 	void SetInterval( int intervalMs );
 	~TimerManager();
     void OnTimer(se_sdk_timers::timer_id_t timerId);
 
+	// On platforms with no native timer source (e.g. Linux, where Windows
+	// SetTimer / macOS CFRunLoopTimer don't exist) the host application must
+	// call this periodically on the UI thread, passing the elapsed time.
+	// Do NOT call it on Windows/macOS — the native timers already fire there.
+	void Pump(int elapsedMs);
+
 private:
 	int interval_;
 };
+
+using namespace se_sdk; // allow legacy code to use TimerClient without namespace prefix.

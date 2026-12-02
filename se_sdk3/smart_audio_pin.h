@@ -3,12 +3,13 @@
 #ifndef SMART_AUDIO_PIN_H_INCLUDED
 #define SMART_AUDIO_PIN_H_INCLUDED
 
-#include "mp_sdk_audio.h" 
+#include "mp_sdk_audio.h"
 #include <limits>
+#include <cmath>
 
 // This class supports audio-rate control signal outputs with smoothing.
 /*
-#include "..\se_sdk3\smart_audio_pin.h"
+#include "../se_sdk3/smart_audio_pin.h"
 */
 
 class SmartAudioPin : public AudioOutPin
@@ -30,7 +31,7 @@ public:
 	void setValueInstant( float targetValue, int blockPosition = -1 );
 	void pulse( float pulseHeight, int blockPosition = -1 );
 	float getInstantValue();
-	void setTransitionTime( float transitionTime ); // in samples. -1 = auto.
+	void setTransitionTime( float transitionTime );
 	void subProcess( int bufferOffset, int sampleFrames, bool& canSleep )
 	{
 		(this->*(curSubProcess_))( bufferOffset, sampleFrames, canSleep );
@@ -88,13 +89,17 @@ private:
 
 class RampGeneratorAdaptive
 {
+	double dv = {};
+	double currentValue_ = {};
+	double targetValue_ = {};
+	double inverseTransitionTime_ = {};
+
 	double adaptiveHi_ = {};
 	double adaptiveLo_ = {};
 
 public:
 	RampGeneratorAdaptive() :
 		currentValue_((std::numeric_limits<double>::max)())
-		, dv(0.0)
 	{}
 
 	void Init( float sampleRate)
@@ -104,36 +109,61 @@ public:
 		adaptiveLo_ = 1.0 / ( sampleRate * 0.050 ); // 50ms max.
 		adaptiveHi_ = 1.0 / ( sampleRate * 0.001 ); // 1ms min.
 	}
+
 	void setTarget(float targetValue)
 	{
-		if( currentValue_ == ( std::numeric_limits<double>::max )( ) )
+		assert(adaptiveHi_ != 0.0f); // don't forget to call Init() !
+
+		if(currentValue_ == (std::numeric_limits<double>::max)() // detect intial update, and jump instantly to the start value.						    
+			|| fabs(targetValue - currentValue_) < 0.000001f)    // too small a change, just jump to it.
 		{
 			currentValue_ = targetValue_ = targetValue;
 			dv = 0.0;
 			return;
 		}
 
-		if( currentValue_ == targetValue_ )
+		// detect spurious duplicate calls and skip adjusting the smoothing amount.
+		if (targetValue_ == targetValue)
+			return;
+
+		targetValue_ = targetValue;
+
+		// for sudden 'jumps' like a switch output, use minimal smoothing. While keeping adaptive rate the same.
+		if(fabs(targetValue - currentValue_) > 0.45) // 4.5 Volt jump
 		{
-			if( inverseTransitionTime_ < adaptiveHi_ )
-			{
-				inverseTransitionTime_ *= 1.05; // slower 'decay', kind of peak follower.
-			}
+			dv = (targetValue - currentValue_) * adaptiveHi_;
 		}
 		else
 		{
-			if( inverseTransitionTime_ > adaptiveLo_ )
-			{
-				inverseTransitionTime_ *= 0.9;
-			}
+			if (currentValue_ == targetValue) // too fast, slow down a bit.
+				inverseTransitionTime_ = (std::max)(adaptiveLo_, inverseTransitionTime_ * 0.9);
+			else
+				inverseTransitionTime_ = (std::min)(adaptiveHi_, inverseTransitionTime_ * 1.05); // speed up, but less sensitive to err on side of more smoothing..
+
+			dv = (targetValue - currentValue_) * inverseTransitionTime_;
+		}
+	}
+
+	void SetTargetWithTimeInSamples(float targetValue, float transitionTime)
+	{
+		if (currentValue_ == (std::numeric_limits<double>::max)()) // detect intial update, and jump instantly to the start value.
+		{
+			currentValue_ = targetValue_ = targetValue;
+			dv = 0.0;
+			return;
 		}
 
+		transitionTime = (std::max)(1.0f, transitionTime);
+		inverseTransitionTime_ = 1.0 / transitionTime;
+
 		targetValue_ = targetValue;
-		dv = ( targetValue_ - currentValue_ ) * inverseTransitionTime_;
+		dv = (targetValue_ - currentValue_) * inverseTransitionTime_;
 	}
 
 	void setValueInstant(float targetValue)
 	{
+		assert(adaptiveHi_ != 0.0f); // don't forget to call Init() !
+
 		currentValue_ = targetValue_ = targetValue;
 		dv = 0.0;
 	}
@@ -181,11 +211,6 @@ public:
 	{
 		setValueInstant(static_cast<float>(targetValue_));
 	}
-private:
-	double dv = {};
-	double currentValue_ = {};
-	double targetValue_ = {};
-	double inverseTransitionTime_ = {};
 };
 
 #endif // .H INCLUDED

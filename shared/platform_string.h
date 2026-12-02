@@ -5,7 +5,7 @@
 */
 
 #include <string>
-#include "./unicode_conversion.h"
+#include "unicode_conversion.h"
 
 #if defined(_WIN32) && (defined(UNICODE) || defined(_UNICODE))
     #define SE_PLATFORM_STRING_IS_WIDE 1

@@ -72,6 +72,8 @@ FetchContent_Declare(
 
 # disable building unwanted 'sfizz_render''
 set(SFIZZ_RENDER OFF CACHE INTERNAL "")
+# and the JACK client, which sfizz turns on (and requires libjack for) on Linux
+set(SFIZZ_JACK OFF CACHE INTERNAL "")
 FetchContent_MakeAvailable(sfizz)
 
 # -----------------------------------------------------------------------------
@@ -148,6 +150,16 @@ set_property(TARGET ${PROJECT_NAME} PROPERTY
   MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 set_target_properties(${PROJECT_NAME} PROPERTIES SUFFIX ".sem")
+
+if(UNIX AND NOT APPLE)
+  # Linux: Foo.sem (not libFoo.sem), with its XML beside it where the scanner looks.
+  set_target_properties(${PROJECT_NAME} PROPERTIES PREFIX "")
+  add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${CMAKE_CURRENT_SOURCE_DIR}/${PROJECT_NAME}.xml"
+      "$<TARGET_FILE:${PROJECT_NAME}>.xml"
+    VERBATIM)
+endif()
 
 if(CMAKE_HOST_WIN32)
 

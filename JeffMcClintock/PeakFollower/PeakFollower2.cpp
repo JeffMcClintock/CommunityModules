@@ -55,7 +55,7 @@ class PeakFollower2 final : public MpBase2
 	{
 		const auto n = -100.0 / (getSampleRate() * volts);
 
-		if (!isfinite(n))
+		if (!std::isfinite(n))
 		{
 			return 0.0f;
 		}

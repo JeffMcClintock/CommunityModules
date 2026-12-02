@@ -1,11 +1,10 @@
 #pragma once
 /*
-#include "FileFinder.h"
 
 	// useage.
 	#include "../shared/FileFinder.h"
 
-	FileFinder it("C:\\temp\\", "wav"); // find all wav files
+	FileFinder it("C:\\temp\\*.wav"); // find all wav files
 	for (; !it.done(); ++it)
 	{
 		if (!(*it).isFolder)
@@ -19,9 +18,11 @@
 
 //include headers required for directory traversal
 #if defined(_WIN32)
-    //disable useless stuff before adding windows.h
-    #define WIN32_LEAN_AND_MEAN
-    #include <windows.h>
+#undef  WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#undef  NOMINMAX
+#define NOMINMAX
+#include <windows.h>
 #else
     #include "dirent.h"
 #endif

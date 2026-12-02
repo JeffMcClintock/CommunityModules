@@ -41,6 +41,7 @@
 #define GMPI_SDK_GUI2_H_INCLUDED
 
 #include <functional>
+#include <memory>
 #include <codecvt>
 #include "mp_sdk_gui.h"
 #include "MpString.h"
@@ -71,6 +72,8 @@ namespace gmpi_gui_api
 		GG_POINTER_KEY_SHIFT		= 0x00010000,	// Modifer key - <SHIFT>.
 		GG_POINTER_KEY_CONTROL		= 0x00020000,	// Modifer key - <CTRL> or <Command>.
 		GG_POINTER_KEY_ALT			= 0x00040000,	// Modifer key - <ALT> or <Option>.
+
+		GG_POINTER_FLAG_DOUBLE		= 0x00004000,	// Double-click (set by OS hit-test, not timing).
 	};
 
 
@@ -219,7 +222,6 @@ namespace gmpi_gui
 		virtual int32_t MP_STDCALL AddExtension(const char* extension, const char* description = "") = 0;
 		virtual int32_t MP_STDCALL SetInitialFilename(const char* text) = 0;
 		virtual int32_t MP_STDCALL setInitialDirectory(const char* text) = 0;
-//		virtual int32_t MP_STDCALL Show(IMpUnknown* returnString) = 0;
 		virtual int32_t MP_STDCALL ShowAsync(gmpi_gui::ICompletionCallback* returnCompletionHandler) = 0;
 		virtual int32_t MP_STDCALL GetSelectedFilename(IMpUnknown* returnString) = 0;
 	};
@@ -286,7 +288,7 @@ namespace gmpi_gui
 	public:
 		virtual int32_t MP_STDCALL GetDrawingFactory(GmpiDrawing_API::IMpFactory** returnFactory) = 0;
 
-		// TODO: sort out methd name case.
+		// TODO: sort out method name case.
 		// Get host's current skin's font information.
 		virtual void MP_STDCALL invalidateRect(const GmpiDrawing_API::MP1_RECT* invalidRect) = 0;
 		virtual void MP_STDCALL invalidateMeasure() = 0;
@@ -328,7 +330,7 @@ namespace gmpi_gui
 #endif
 
 		// IMpGraphics methods
-		int32_t MP_STDCALL measure(GmpiDrawing_API::MP1_SIZE availableSize, GmpiDrawing_API::MP1_SIZE* returnDesiredSize) override
+		int32_t measure(GmpiDrawing_API::MP1_SIZE availableSize, GmpiDrawing_API::MP1_SIZE* returnDesiredSize) override
 		{
 #ifdef _DEBUG
 			debug_IsMeasured = true;
@@ -341,7 +343,7 @@ namespace gmpi_gui
 			return gmpi::MP_OK;
 		}
 
-		int32_t MP_STDCALL arrange(GmpiDrawing_API::MP1_RECT finalRect) override
+		int32_t arrange(GmpiDrawing_API::MP1_RECT finalRect) override
 		{
 			if (rect_ != finalRect)
 			{
@@ -354,24 +356,24 @@ namespace gmpi_gui
 			return gmpi::MP_OK;
 		}
 
-		virtual int32_t MP_STDCALL OnRender(GmpiDrawing_API::IMpDeviceContext* drawingContext) override
+		int32_t OnRender(GmpiDrawing_API::IMpDeviceContext* drawingContext) override
 		{
 			return gmpi::MP_OK;
 		}
 
 		// Doubles as hit-test. MP_OK = hit, MP_UNHANDLED = miss.
 		// Default to MP_OK to allow user to select by clicking.
-		virtual int32_t MP_STDCALL onPointerDown(int32_t flags, MP1_POINT point) override
+		int32_t onPointerDown(int32_t flags, MP1_POINT point) override
 		{
 			return hitTest(point);
 		}
 
-		virtual int32_t MP_STDCALL onPointerMove(int32_t flags, MP1_POINT point) override
+		int32_t onPointerMove(int32_t flags, MP1_POINT point) override
 		{
 			return hitTest(point);
 		}
 
-		virtual int32_t MP_STDCALL onPointerUp(int32_t flags, MP1_POINT point) override
+		int32_t onPointerUp(int32_t flags, MP1_POINT point) override
 		{
 			return hitTest(point);
 		}
@@ -379,28 +381,28 @@ namespace gmpi_gui
 		// MP_OK = hit, MP_UNHANDLED/MP_FAIL = miss.
 		// Default to MP_OK to allow user to select by clicking.
 		// point will always be within bounding rect.
-		virtual int32_t MP_STDCALL hitTest(MP1_POINT point) override
+		int32_t hitTest(MP1_POINT point) override
 		{
 			return gmpi::MP_OK;
 		}
 		
-		int32_t MP_STDCALL getToolTip(MP1_POINT point, gmpi::IString* returnString) override
+		int32_t getToolTip(MP1_POINT point, gmpi::IString* returnString) override
 		{
 			return gmpi::MP_UNHANDLED;
 		}
 
 		// IMpGraphics3 interface
-		int32_t MP_STDCALL hitTest2(int32_t flags, MP1_POINT point) override
+		int32_t hitTest2(int32_t flags, MP1_POINT point) override
 		{
 			return hitTest(point);
 		}
 
-		int32_t MP_STDCALL onMouseWheel(int32_t flags, int32_t delta, MP1_POINT point) override
+		int32_t onMouseWheel(int32_t flags, int32_t delta, MP1_POINT point) override
 		{
 			return gmpi::MP_UNHANDLED;
 		}
 
-		int32_t MP_STDCALL setHover(bool isMouseOverMe) override
+		int32_t setHover(bool isMouseOverMe) override
 		{
 			return gmpi::MP_UNHANDLED;
 		}
@@ -429,7 +431,7 @@ namespace gmpi_gui
 		GmpiDrawing::Rect getRect() { return rect_; };
 
 		// Simplified host access.
-		void invalidateRect(const MP1_RECT* invalidRect = 0)
+		void invalidateRect(const MP1_RECT* invalidRect = nullptr)
 		{
 			guiHost_->invalidateRect(invalidRect);
 		}
@@ -437,7 +439,7 @@ namespace gmpi_gui
 		{
 			guiHost_->invalidateMeasure();
 		}
-		int32_t MP_STDCALL setHost(gmpi::IMpUnknown* host) override
+		int32_t setHost(gmpi::IMpUnknown* host) override
 		{
 			host->queryInterface(gmpi_gui::SE_IID_GRAPHICS_HOST, guiHost_.asIMpUnknownPtr());
 			return MpGuiBase2::setHost(host);
@@ -508,7 +510,7 @@ namespace gmpi_gui
 			return temp;
 		}
 
-		int32_t MP_STDCALL queryInterface(const gmpi::MpGuid& iid, void** returnInterface) override
+		int32_t queryInterface(const gmpi::MpGuid& iid, void** returnInterface) override
 		{
 			*returnInterface = nullptr;
 
@@ -554,7 +556,7 @@ namespace gmpi_gui
         virtual ~MpCompletionHandler(){} // satisfy GCC.
 
 		// ICompletionCallback
-		virtual void MP_STDCALL OnComplete(int32_t result) override
+		void OnComplete(int32_t result) override
 		{
 			callback(result);
 		}
@@ -566,6 +568,133 @@ namespace gmpi_gui
 
 namespace GmpiSdk
 {
+	/*
+	USEAGE
+	class myClass
+	{
+		std::unique_ptr<GmpiSdk::ContextMenuHelper::ContextMenuCallbacks> contextMenuCallbacks;
+
+	public:
+		int32_t populateContextMenu(float x, float y, gmpi::IMpUnknown* contextMenuItemsSink)
+		{
+			GmpiSdk::ContextMenuHelper menu(contextMenuCallbacks, contextMenuItemsSink);
+
+			// Add items for Presenter
+			// Cut, Copy, Paste etc.
+			menu.currentCallback =
+				[this](int32_t idx)
+				{
+					return Presenter()->onContextMenu(idx);
+				};
+
+			Presenter()->populateContextMenu(&menu, handle);
+		}
+		int32_t onContextMenu(int32_t idx)
+		{
+			return GmpiSdk::ContextMenuHelper::onContextMenu(contextMenuCallbacks, idx);
+		}
+	}
+	*/
+
+	class ContextMenuHelper : public gmpi::IMpContextItemSink
+	{
+	public:
+		typedef std::function<int32_t(int32_t)> ContextMenuCallback;
+		typedef std::pair<int32_t, ContextMenuCallback> ContextMenuCallbackAndId;
+		typedef std::vector<ContextMenuCallbackAndId> ContextMenuCallbacks;
+
+	private:
+		ContextMenuCallbacks* callbacks = {};
+		gmpi::IMpContextItemSink* contextMenu = {};
+		int maxIndex = 0;
+
+	public:
+		ContextMenuCallback currentCallback;
+
+		ContextMenuHelper(std::unique_ptr<ContextMenuCallbacks>& pcallbacks, gmpi::IMpUnknown* pcontextMenu)
+		{
+			pcallbacks = std::make_unique<ContextMenuCallbacks>();
+			callbacks = pcallbacks.get();
+
+			[[maybe_unused]] auto r = pcontextMenu->queryInterface(gmpi::MP_IID_CONTEXT_ITEMS_SINK, (void**) &contextMenu);
+			pcontextMenu->release(); // undo addRef by queryInterface.
+		}
+
+		// gmpi::IMpContextItemSink
+		// a child object is adding menu items. assigns it's items sequential IDs and store the 'real' id and callback in a map.
+		int32_t AddItem(const char* text, int32_t id, int32_t flags) override
+		{
+			const int32_t nextId = static_cast<int32_t>(callbacks->size());
+			contextMenu->AddItem(text, nextId, flags);
+
+			callbacks->push_back({ id, currentCallback });
+
+			return gmpi::MP_OK;
+		}
+
+		int32_t AddItem(const char* text, int32_t id)
+		{
+			return AddItem(text, id, 0);
+		}
+		int32_t AddItem(const char* text, ContextMenuCallback callback, int32_t flags = 0)
+		{
+			const int32_t nextId = static_cast<int32_t>(callbacks->size());
+			callbacks->push_back({ -1, callback });
+			return contextMenu->AddItem(text, nextId, flags);
+		}
+
+		void BeginSubMenu(const char* text)
+		{
+			contextMenu->AddItem(text, 0, gmpi_gui::MP_PLATFORM_SUB_MENU_BEGIN);
+		}
+		void EndSubMenu()
+		{
+			contextMenu->AddItem("", 0, gmpi_gui::MP_PLATFORM_SUB_MENU_END);
+		}
+
+		// Add separator, avoiding duplicates.
+		void AddSeparator()
+		{
+			contextMenu->AddItem("", 0, gmpi_gui::MP_PLATFORM_MENU_SEPARATOR);
+		}
+
+		void populateFromObject(float x, float y, gmpi::IMpUserInterface2* object)
+		{
+			currentCallback =
+				[object](int32_t idx)
+				{
+					return object->onContextMenu(idx);
+				};
+
+			object->populateContextMenu(x, y, this);
+		}
+
+		inline static int32_t onContextMenu(std::unique_ptr<ContextMenuCallbacks>& callbacks, int32_t idx)
+		{
+			int32_t ret{ gmpi::MP_UNHANDLED };
+
+			// calling the callback can indirectly delete the callbacks object. e.g. when refreshing the MfcDocPresenter
+			// so make a copy of the callback before calling it.
+			ContextMenuCallbackAndId copyOfItem;
+			if (callbacks && idx >= 0 && idx < callbacks->size())
+			{
+				copyOfItem = callbacks->at(idx);
+			}
+
+			callbacks = nullptr;
+
+			if (copyOfItem.second)
+			{
+				ret = copyOfItem.second(copyOfItem.first);
+			}
+
+			return ret;
+		}
+
+		GMPI_QUERYINTERFACE1(gmpi::MP_IID_CONTEXT_ITEMS_SINK, gmpi::IMpContextItemSink);
+		GMPI_REFCOUNT_NO_DELETE;
+	};
+
 	class Controller : public gmpi::IMpController
 	{
 		gmpi_sdk::mp_shared_ptr<gmpi::IMpControllerHost> host;
@@ -575,7 +704,7 @@ namespace GmpiSdk
 		virtual ~Controller(){}
 
 		// Establish connection to host.
-		virtual int32_t MP_STDCALL setHost(gmpi::IMpUnknown* phost) override
+		int32_t setHost(gmpi::IMpUnknown* phost) override
 		{
 			phost->queryInterface(gmpi::MP_IID_CONTROLLER_HOST, host.asIMpUnknownPtr());
 
@@ -590,22 +719,22 @@ namespace GmpiSdk
 		}
 
 		// Pins defaults.
-		virtual int32_t MP_STDCALL setPinDefault(int32_t pinType, int32_t pinId, const char* defaultValue) override
+		int32_t setPinDefault(int32_t pinType, int32_t pinId, const char* defaultValue) override
 		{
 			return gmpi::MP_OK;
 		}
 
 		// IMpParameterObserver
-		virtual int32_t MP_STDCALL setParameter(int32_t parameterHandle, int32_t fieldId, int32_t voice, const void* data, int32_t size) override
+		int32_t setParameter(int32_t parameterHandle, int32_t fieldId, int32_t voice, const void* data, int32_t size) override
 		{
 			return gmpi::MP_OK;
 		}
 
-		virtual int32_t MP_STDCALL setPin(int32_t pinId, int32_t voice, int64_t size, const void* data) override { return gmpi::MP_OK; }
-		virtual int32_t MP_STDCALL notifyPin(int32_t pinId, int32_t voice) override { return gmpi::MP_OK; }
-		virtual int32_t MP_STDCALL onDelete() override { return gmpi::MP_OK; }
-		virtual int32_t MP_STDCALL preSaveState() override { return gmpi::MP_OK; }
-		int32_t MP_STDCALL open() override { return gmpi::MP_OK; }
+		int32_t setPin(int32_t pinId, int32_t voice, int64_t size, const void* data) override { return gmpi::MP_OK; }
+		int32_t notifyPin(int32_t pinId, int32_t voice) override { return gmpi::MP_OK; }
+		int32_t onDelete() override { return gmpi::MP_OK; }
+		int32_t preSaveState() override { return gmpi::MP_OK; }
+		int32_t open() override { return gmpi::MP_OK; }
 
 
 		gmpi::IMpControllerHost* getHost()

@@ -1,7 +1,14 @@
+#ifndef _SILENCE_CXX17_CODECVT_HEADER_DEPRECATION_WARNING
+#define _SILENCE_CXX17_CODECVT_HEADER_DEPRECATION_WARNING
+#endif
+#ifndef _LIBCPP_DISABLE_DEPRECATION_WARNINGS
+#define _LIBCPP_DISABLE_DEPRECATION_WARNINGS
+#endif
 #include "mp_sdk_gui.h"
 #include <codecvt>
 #include <locale>
 #include "MpString.h"
+#include "../shared/unicode_conversion.h"
 
 using namespace gmpi;
 
@@ -30,8 +37,7 @@ const std::string& StringGuiPin::operator=(const std::string& valueUtf8)
 		static_cast<int>(size)
 	);
 #else
-	static std::wstring_convert<std::codecvt_utf8<wchar_t> > convert;
-	auto value = convert.from_bytes(valueUtf8);
+	auto value = JmUnicodeConversions::Utf8ToWstring(valueUtf8);
 #endif
 
 	if (!variablesAreEqual<std::wstring>(value, value_))
@@ -44,8 +50,7 @@ const std::string& StringGuiPin::operator=(const std::string& valueUtf8)
 
 StringGuiPin::operator std::string()
 {
-	static std::wstring_convert<std::codecvt_utf8<wchar_t> > convert;
-	return convert.to_bytes(getValue());
+	return JmUnicodeConversions::WStringToUtf8(getValue());
 }
 
 const std::wstring& StringGuiPin::operator=(const std::wstring& value)
@@ -107,7 +112,7 @@ int32_t MpGuiBase_base::setHost(gmpi::IMpUnknown* host)
 
 int32_t GuiPinOwner::setPin( int32_t pinId, int32_t voice, int32_t size, const void* data )
 {
-	GuiPins_t::iterator it = pins_.find(pinId);
+	auto it = pins_.find(pinId);
 	if( it != pins_.end() )
 	{
 		(*it).second->set(voice, size, data); //todo consistant order size/data params everywhere
@@ -119,7 +124,7 @@ int32_t GuiPinOwner::setPin( int32_t pinId, int32_t voice, int32_t size, const v
 
 int32_t GuiPinOwner::notifyPin( int32_t pinId, int32_t voice )
 {
-	GuiPins_t::iterator it = pins_.find(pinId);
+	auto it = pins_.find(pinId);
 	if( it != pins_.end() )
 	{
 		(*it).second->doNotify( voice );
@@ -132,7 +137,7 @@ int32_t GuiPinOwner::notifyPin( int32_t pinId, int32_t voice )
 // new 1-stage notification. FAULTY. deprecated.
 int32_t GuiPinOwner::setPin2( int32_t pinId, int32_t voice, int32_t size, const void* data )
 {
-	GuiPins_t::iterator it = pins_.find( pinId );
+	auto it = pins_.find( pinId );
 	if( it != pins_.end() )
 	{
 		if ((*it).second->set(voice, size, data)) //todo consistant order size/data params everywhere.
@@ -149,10 +154,10 @@ int32_t GuiPinOwner::setPin2( int32_t pinId, int32_t voice, int32_t size, const 
 void GuiPinOwner::addPin( int pinId, MpGuiPinBase& pin )
 {
 #if defined(_DEBUG)
-	std::pair< GuiPins_t::iterator, bool > res =
+	auto res =
 #endif
 
-    pins_.insert( std::pair<int, MpGuiPinBase*>(pinId, &pin) );
+		pins_.insert({ pinId, &pin });
 
 	#if defined(_DEBUG)
 	assert( res.second && "initialize GUI pin failed - same ID used twice." );
@@ -162,7 +167,7 @@ void GuiPinOwner::addPin( int pinId, MpGuiPinBase& pin )
 
 MpGuiPinBase* GuiPinOwner::getPin( int pinId )
 {
-	GuiPins_t::iterator it = pins_.find( pinId );
+	auto it = pins_.find( pinId );
 	if( it != pins_.end() )
 	{
 		return (*it).second;
@@ -444,7 +449,7 @@ LRESULT CALLBACK MpWindowProc( HWND hwnd,
 #endif
 
 	// Check if the pointer is NULL and call the Default WndProc.
-	if( classptr == NULL )
+	if( classptr == nullptr )
 	{
 		return DefWindowProc( hwnd, uMsg, wParam, lParam );
 	}
@@ -484,9 +489,9 @@ int32_t MpGuiWindowsGfxBase::PreCreateWindow( WNDCLASSEX& wcx )
  //   wcx.cbClsExtra = 0;				// no extra class memory
  //   wcx.cbWndExtra = 0;				// no extra window memory
 	wcx.hInstance = local_GetDllHandle(); // dllInstanceHandle;	// handle to dll instance, very important to differentiate when same window class name used in 2 different dlls.
- //   wcx.hIcon = LoadIcon(NULL,
+ //   wcx.hIcon = LoadIcon(nullptr,
  //     IDI_APPLICATION);				// predefined app. icon
-	wcx.hCursor = LoadCursor(NULL,
+	wcx.hCursor = LoadCursor(nullptr,
 		IDC_ARROW);						// predefined arrow
 //    wcx.hbrBackground = (HBRUSH) GetStockObject(
 //        BLACK_BRUSH);					// white background brush
@@ -588,13 +593,13 @@ int32_t MP_STDCALL MpGuiWindowsGfxBase::openWindow( HWND parentWindow, HWND& ret
 	returnWindowHandle = window_ = CreateWindowEx(
 								extendedStyle,
 							   L"DefaultMpWClass",
-							   (LPCTSTR) NULL,
+							   (LPCTSTR) nullptr,
 							   style,
 							   r.left,r.top,r.right-r.left,r.bottom-r.top,
 							   parentWindow,
 							   (HMENU) 0,
 								local_GetDllHandle(), //dllInstanceHandle,
-							   NULL);
+							   nullptr);
 
 	// Adds a pointer to your current class to the WndClassEx structure.
 

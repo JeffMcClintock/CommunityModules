@@ -47,6 +47,14 @@ using namespace GmpiDrawing;
 #pragma warning(disable : 4996) // "codecvt deprecated in C++17"
 #endif
 
+// for codecvt
+#ifndef _SILENCE_CXX17_CODECVT_HEADER_DEPRECATION_WARNING
+#define _SILENCE_CXX17_CODECVT_HEADER_DEPRECATION_WARNING
+#endif
+#ifndef _LIBCPP_DISABLE_DEPRECATION_WARNINGS
+#define _LIBCPP_DISABLE_DEPRECATION_WARNINGS
+#endif
+
 #include "Drawing_API.h"
 #include <vector>
 #include <unordered_map>
@@ -54,7 +62,7 @@ using namespace GmpiDrawing;
 #include <codecvt>
 #include <locale>
 #include "mp_interface_wrapper.h"
-#include "../shared/unicode_conversion2.h"
+#include "../shared/unicode_conversion.h"
 #include "../shared/fast_gamma.h"
 #include "MpString.h"
 
@@ -387,6 +395,16 @@ namespace GmpiDrawing
 	// Size = Size + Size
 	template<class T> SizeBase<T> operator+(const SizeBase<T>& L, const SizeBase<T>& R) { return SizeBase<T>(L.width + R.width, L.height + R.height); }
 
+	template<class T> SizeBase<T> toSize(PointBase<T> p)
+	{
+		return { p.x, p.y };
+	}
+
+	template<class T> PointBase<T> toPoint(SizeBase<T> s)
+	{
+		return { s.width, s.height };
+	}
+
 	typedef PointBase<float> Point;
 	typedef PointBase<int32_t> PointL;
 
@@ -505,8 +523,8 @@ namespace GmpiDrawing
 
 		inline void Inflate(T dx, T dy)
 		{
-			dx = (std::max)(dx, -0.5f * getWidth());
-			dy = (std::max)(dy, -0.5f * getHeight());
+			dx = (std::max)(dx, getWidth() / (T)-2);
+			dy = (std::max)(dy, getHeight() / (T)-2);
 
 			this->left -= dx;
 			this->right += dx;
@@ -545,24 +563,24 @@ namespace GmpiDrawing
 			this->bottom = (std::max)(this->bottom, rect.bottom);
 		}
 
-		inline Point getTopLeft() const
+		inline PointBase<T> getTopLeft() const
 		{
-			return Point(this->left, this->top);
+			return PointBase<T>(this->left, this->top);
 		}
 
-		inline Point getTopRight() const
+		inline PointBase<T> getTopRight() const
 		{
-			return Point(this->right, this->top);
+			return PointBase<T>(this->right, this->top);
 		}
 
-		inline Point getBottomLeft() const
+		inline PointBase<T> getBottomLeft() const
 		{
-			return Point(this->left, this->bottom);
+			return PointBase<T>(this->left, this->bottom);
 		}
 
-		inline Point getBottomRight() const
+		inline PointBase<T> getBottomRight() const
 		{
-			return Point(this->right, this->bottom);
+			return PointBase<T>(this->right, this->bottom);
 		}
 
 		inline bool ContainsPoint(PointBase<T> point) const
@@ -633,7 +651,7 @@ namespace GmpiDrawing
 
 	template<class T> PointBase<T> CenterPoint(const RectBase<T>& r)
 	{
-		return PointBase<T>(0.5f * (r.left + r.right), 0.5f * (r.top + r.bottom));
+		return PointBase<T>((r.left + r.right) / (T)2, (r.top + r.bottom) / (T)2);
 	}
 
 	typedef RectBase<float> Rect;
@@ -1169,12 +1187,12 @@ namespace GmpiDrawing
 			a = pAlpha;
 		}
 
-		Color(uint32_t rgb, float a = 1.0)
+		Color(uint32_t rgb, float alpha = 1.0) // why unsigned if upper 8 bits ignored ignored anyhow?
 		{
 			InitFromSrgba(
 				static_cast<uint8_t>((rgb & sc_redMask)   >> sc_redShift),
 				static_cast<uint8_t>((rgb & sc_greenMask) >> sc_greenShift),
-				static_cast<uint8_t>((rgb & sc_blueMask)  >> sc_blueShift), a);
+				static_cast<uint8_t>((rgb & sc_blueMask)  >> sc_blueShift), alpha);
 		}
 
 		Color(Enum c)
@@ -1216,7 +1234,7 @@ namespace GmpiDrawing
 
 		/*
 		FromHexString: Converts a hexadecimal color to a Color object.
-		If you pass a 3-byte color, e.g. “000000” (black) we assume it’s a solid color (same as “FF000000”).
+		If you pass a 3-byte color, e.g. “000000” (black) we assume it’s a solid color (same as FF000000).
 		This makes it convenient to specify RGB without any alpha.
 		However if you pass a specific alpha, e.g. "77000000" (transparent black) we use the alpha "77".
 		*/
@@ -1604,7 +1622,7 @@ namespace GmpiDrawing
 	class TextFormat_readonly : public GmpiSdk::Internal::Object
 	{
 	public:
-		GMPIGUISDK_DEFINE_CLASS(TextFormat_readonly, GmpiSdk::Internal::Object, GmpiDrawing_API::IMpTextFormat);
+		GMPIGUISDK_DEFINE_CLASS(TextFormat_readonly, GmpiSdk::Internal::Object, GmpiDrawing_API::IMpTextFormat)
 
 		inline Size GetTextExtentU(const char* utf8String)
 		{
@@ -1628,12 +1646,10 @@ namespace GmpiDrawing
 		}
 		inline Size GetTextExtentU(std::wstring wString)
 		{
-			static std::wstring_convert<std::codecvt_utf8<wchar_t>> stringConverter;
-			auto utf8String = stringConverter.to_bytes(wString);
-			//			auto utf8String = FastUnicode::WStringToUtf8(wString.c_str());
+			const auto text8 = JmUnicodeConversions::WStringToUtf8(wString);
 
 			Size s;
-			Get()->GetTextExtentU(utf8String.c_str(), (int32_t)utf8String.size(), &s);
+			Get()->GetTextExtentU(text8.c_str(), (int32_t)text8.size(), &s);
 			return s;
 		}
 
@@ -1690,7 +1706,7 @@ namespace GmpiDrawing
 	class BitmapPixels : public GmpiSdk::Internal::Object
 	{
 	public:
-		GMPIGUISDK_DEFINE_CLASS(BitmapPixels, GmpiSdk::Internal::Object, GmpiDrawing_API::IMpBitmapPixels);
+		GMPIGUISDK_DEFINE_CLASS(BitmapPixels, GmpiSdk::Internal::Object, GmpiDrawing_API::IMpBitmapPixels)
 
 		inline uint8_t* getAddress()
 		{
@@ -1750,7 +1766,7 @@ namespace GmpiDrawing
 	class Resource : public GmpiSdk::Internal::Object
 	{
 	public:
-		GMPIGUISDK_DEFINE_CLASS(Resource, GmpiSdk::Internal::Object, GmpiDrawing_API::IMpResource);
+		GMPIGUISDK_DEFINE_CLASS(Resource, GmpiSdk::Internal::Object, GmpiDrawing_API::IMpResource)
 
 		inline GmpiDrawing_API::IMpFactory* GetFactory()
 		{
@@ -1763,7 +1779,7 @@ namespace GmpiDrawing
 	class Bitmap : public Resource
 	{
 	public:
-		GMPIGUISDK_DEFINE_CLASS(Bitmap, Resource, GmpiDrawing_API::IMpBitmap);
+		GMPIGUISDK_DEFINE_CLASS(Bitmap, Resource, GmpiDrawing_API::IMpBitmap)
 
 		void operator=(const Bitmap& other) { m_ptr = const_cast<GmpiDrawing::Bitmap*>(&other)->Get(); }
 
@@ -1843,7 +1859,7 @@ namespace GmpiDrawing
 	class GradientStopCollection : public Resource
 	{
 	public:
-		GMPIGUISDK_DEFINE_CLASS(GradientStopCollection, Resource, GmpiDrawing_API::IMpGradientStopCollection);
+		GMPIGUISDK_DEFINE_CLASS(GradientStopCollection, Resource, GmpiDrawing_API::IMpGradientStopCollection)
 
 		//inline uint32_t GetGradientStopCount()
 		//{
@@ -1854,13 +1870,13 @@ namespace GmpiDrawing
 	class Brush : public Resource
 	{
 	public:
-		GMPIGUISDK_DEFINE_CLASS(Brush, Resource, GmpiDrawing_API::IMpBrush);
+		GMPIGUISDK_DEFINE_CLASS(Brush, Resource, GmpiDrawing_API::IMpBrush)
 	};
 
 	class BitmapBrush : public Brush
 	{
 	public:
-		GMPIGUISDK_DEFINE_CLASS(BitmapBrush, Brush, GmpiDrawing_API::IMpBitmapBrush);
+		GMPIGUISDK_DEFINE_CLASS(BitmapBrush, Brush, GmpiDrawing_API::IMpBitmapBrush)
 
 		inline void SetExtendModeX(ExtendMode extendModeX)
 		{
@@ -1881,7 +1897,7 @@ namespace GmpiDrawing
 	class SolidColorBrush : public Brush
 	{
 	public:
-		GMPIGUISDK_DEFINE_CLASS(SolidColorBrush, Brush, GmpiDrawing_API::IMpSolidColorBrush);
+		GMPIGUISDK_DEFINE_CLASS(SolidColorBrush, Brush, GmpiDrawing_API::IMpSolidColorBrush)
 
 		inline void SetColor(Color color)
 		{
@@ -1897,7 +1913,7 @@ namespace GmpiDrawing
 	class LinearGradientBrush : public Brush
 	{
 	public:
-		GMPIGUISDK_DEFINE_CLASS(LinearGradientBrush, Brush, GmpiDrawing_API::IMpLinearGradientBrush);
+		GMPIGUISDK_DEFINE_CLASS(LinearGradientBrush, Brush, GmpiDrawing_API::IMpLinearGradientBrush)
 
 		inline void SetStartPoint(Point startPoint)
 		{
@@ -1913,7 +1929,7 @@ namespace GmpiDrawing
 	class RadialGradientBrush : public Brush
 	{
 	public:
-		GMPIGUISDK_DEFINE_CLASS(RadialGradientBrush, Brush, GmpiDrawing_API::IMpRadialGradientBrush);
+		GMPIGUISDK_DEFINE_CLASS(RadialGradientBrush, Brush, GmpiDrawing_API::IMpRadialGradientBrush)
 
 		inline void SetCenter(Point center)
 		{
@@ -1940,13 +1956,13 @@ namespace GmpiDrawing
 	class Geometry : public Resource
 	{
 	public:
-		GMPIGUISDK_DEFINE_CLASS(Geometry, Resource, GmpiDrawing_API::IMpGeometry);
+		GMPIGUISDK_DEFINE_CLASS(Geometry, Resource, GmpiDrawing_API::IMpGeometry)
 	};
 
 	class RectangleGeometry : public Geometry
 	{
 	public:
-		GMPIGUISDK_DEFINE_CLASS(RectangleGeometry, Geometry, GmpiDrawing_API::IMpRectangleGeometry);
+		GMPIGUISDK_DEFINE_CLASS(RectangleGeometry, Geometry, GmpiDrawing_API::IMpRectangleGeometry)
 
 		void GetRect(Rect& rect)
 		{
@@ -1957,7 +1973,7 @@ namespace GmpiDrawing
 	class RoundedRectangleGeometry : public Geometry
 	{
 	public:
-		GMPIGUISDK_DEFINE_CLASS(RoundedRectangleGeometry, Geometry, GmpiDrawing_API::IMpRoundedRectangleGeometry);
+		GMPIGUISDK_DEFINE_CLASS(RoundedRectangleGeometry, Geometry, GmpiDrawing_API::IMpRoundedRectangleGeometry)
 
 		inline void GetRoundedRect(RoundedRect& roundedRect)
 		{
@@ -1968,7 +1984,7 @@ namespace GmpiDrawing
 	class EllipseGeometry : public Geometry
 	{
 	public:
-		GMPIGUISDK_DEFINE_CLASS(EllipseGeometry, Geometry, GmpiDrawing_API::IMpEllipseGeometry);
+		GMPIGUISDK_DEFINE_CLASS(EllipseGeometry, Geometry, GmpiDrawing_API::IMpEllipseGeometry)
 
 		inline void GetEllipse(Ellipse& ellipse)
 		{
@@ -1980,7 +1996,7 @@ namespace GmpiDrawing
 	class SimplifiedGeometrySink : public GmpiSdk::Internal::Object
 	{
 	public:
-		GMPIGUISDK_DEFINE_CLASS(SimplifiedGeometrySink, GmpiSdk::Internal::Object, GmpiDrawing_API::IMpSimplifiedGeometrySink);
+		GMPIGUISDK_DEFINE_CLASS(SimplifiedGeometrySink, GmpiSdk::Internal::Object, GmpiDrawing_API::IMpSimplifiedGeometrySink)
 
 		inline void BeginFigure(Point startPoint, FigureBegin figureBegin = FigureBegin::Hollow)
 		{
@@ -2016,7 +2032,7 @@ namespace GmpiDrawing
 	class GeometrySink : public SimplifiedGeometrySink
 	{
 	public:
-		GMPIGUISDK_DEFINE_CLASS(GeometrySink, SimplifiedGeometrySink, GmpiDrawing_API::IMpGeometrySink);
+		GMPIGUISDK_DEFINE_CLASS(GeometrySink, SimplifiedGeometrySink, GmpiDrawing_API::IMpGeometrySink)
 
 		inline void AddLine(Point point)
 		{
@@ -2058,13 +2074,13 @@ namespace GmpiDrawing
 	class StrokeStyle : public Resource
 	{
 	public:
-		GMPIGUISDK_DEFINE_CLASS(StrokeStyle, Resource, GmpiDrawing_API::IMpStrokeStyle);
+		GMPIGUISDK_DEFINE_CLASS(StrokeStyle, Resource, GmpiDrawing_API::IMpStrokeStyle)
 	};
 
 	class PathGeometry : public Resource
 	{
 	public:
-		GMPIGUISDK_DEFINE_CLASS(PathGeometry, Resource, GmpiDrawing_API::IMpPathGeometry);
+		GMPIGUISDK_DEFINE_CLASS(PathGeometry, Resource, GmpiDrawing_API::IMpPathGeometry)
 
 		inline GeometrySink Open()
 		{
@@ -2105,7 +2121,7 @@ namespace GmpiDrawing
 	class TessellationSink : public GmpiSdk::Internal::Object
 	{
 	public:
-		GMPIGUISDK_DEFINE_CLASS(TessellationSink, GmpiSdk::Internal::Object, GmpiDrawing_API::IMpTessellationSink);
+		GMPIGUISDK_DEFINE_CLASS(TessellationSink, GmpiSdk::Internal::Object, GmpiDrawing_API::IMpTessellationSink)
 
 		void AddTriangles(const GmpiDrawing_API::MP1_TRIANGLE* triangles, uint32_t trianglesCount)
 		{
@@ -2127,7 +2143,7 @@ namespace GmpiDrawing
 	class Mesh : public Resource
 	{
 	public:
-		GMPIGUISDK_DEFINE_CLASS(Mesh, Resource, GmpiDrawing_API::IMpMesh);
+		GMPIGUISDK_DEFINE_CLASS(Mesh, Resource, GmpiDrawing_API::IMpMesh)
 
 		inline TessellationSink Open()
 		{
@@ -2143,7 +2159,7 @@ namespace GmpiDrawing
 		gmpi_sdk::mp_shared_ptr<GmpiDrawing_API::IMpFactory2> factory2;
 
 	public:
-		GMPIGUISDK_DEFINE_CLASS(Factory, GmpiSdk::Internal::Object, GmpiDrawing_API::IMpFactory);
+		GMPIGUISDK_DEFINE_CLASS(Factory, GmpiSdk::Internal::Object, GmpiDrawing_API::IMpFactory)
 
 		inline PathGeometry CreatePathGeometry()
 		{
@@ -2215,7 +2231,7 @@ namespace GmpiDrawing
 				{
 					assert(availableFonts.empty());
 
-					availableFonts.insert(std::make_pair(fallBackFontFamilyName, std::make_pair(0.0f, 0.0f)));
+					availableFonts.insert({ fallBackFontFamilyName, {0.0f, 0.0f} });
 
 					for (int32_t i = 0; true; ++i)
 					{
@@ -2227,7 +2243,7 @@ namespace GmpiDrawing
 
 						if (fontFamilyName.str() != fallBackFontFamilyName)
 						{
-							availableFonts.insert(std::make_pair(fontFamilyName.str(), std::make_pair(0.0f, 0.0f)));
+							availableFonts.insert({ fontFamilyName.str(), {0.0f, 0.0f} });
 						}
 					}
 				}
@@ -2238,7 +2254,7 @@ namespace GmpiDrawing
 					// This will achieve same behaviour as before.
 					if(!fontStack.fontFamilies_.empty())
 					{
-						availableFonts.insert(std::make_pair(fontStack.fontFamilies_[0], std::make_pair(0.0f, 0.0f)));
+						availableFonts.insert({ fontStack.fontFamilies_[0], {0.0f, 0.0f} });
 					}
 				}
 			}
@@ -2363,7 +2379,7 @@ namespace GmpiDrawing
 	class Graphics_base : public Resource
 	{
 	public:
-		GMPIGUISDK_DEFINE_CLASS(Graphics_base, Resource, GmpiDrawing_API::IMpDeviceContext);
+		GMPIGUISDK_DEFINE_CLASS(Graphics_base, Resource, GmpiDrawing_API::IMpDeviceContext)
 
 /*
 		inline Bitmap CreateBitmap(SizeU size, BitmapProperties& bitmapProperties)
@@ -2401,7 +2417,7 @@ namespace GmpiDrawing
 		inline SolidColorBrush CreateSolidColorBrush(Color color /*, BrushProperties& brushProperties*/)
 		{
 			SolidColorBrush temp;
-			Get()->CreateSolidColorBrush(&color, /*&brushProperties, */ temp.GetAddressOf() );
+			Get()->CreateSolidColorBrush(&color, temp.GetAddressOf());
 			return temp;
 		}
 
@@ -2772,15 +2788,13 @@ namespace GmpiDrawing
 		}
 		inline void DrawTextW(std::wstring wString, TextFormat_readonly textFormat, Rect rect, Brush brush, int32_t flags)
 		{
-			static std::wstring_convert<std::codecvt_utf8<wchar_t>> stringConverter;
-			const auto utf8String = stringConverter.to_bytes(wString);
-			this->DrawTextU(utf8String, textFormat, rect, brush, flags);
+			const auto text8 = JmUnicodeConversions::WStringToUtf8(wString);
+			this->DrawTextU(text8, textFormat, rect, brush, flags);
 		}
 		inline void DrawTextW(std::wstring wString, TextFormat_readonly textFormat, Rect rect, Brush brush, DrawTextOptions options = DrawTextOptions::None)
 		{
-			static std::wstring_convert<std::codecvt_utf8<wchar_t>> stringConverter;
-			const auto utf8String = stringConverter.to_bytes(wString);
-			this->DrawTextU(utf8String, textFormat, rect, brush, (GmpiDrawing_API::MP1_DRAW_TEXT_OPTIONS) options);
+			const auto text8 = JmUnicodeConversions::WStringToUtf8(wString);
+			this->DrawTextU(text8, textFormat, rect, brush, (GmpiDrawing_API::MP1_DRAW_TEXT_OPTIONS) options);
 		}
 		// don't care about rect, only position. DEPRECATED, works only when text is left-aligned.
 		inline void DrawTextU(std::string utf8String, TextFormat_readonly textFormat, float x, float y, Brush brush, DrawTextOptions options = DrawTextOptions::None)
@@ -2796,10 +2810,9 @@ namespace GmpiDrawing
 		// don't care about rect, only position. DEPRECATED, works only when text is left-aligned.
 		inline void DrawTextW(std::wstring wString, TextFormat_readonly textFormat, float x, float y, Brush brush, DrawTextOptions options = DrawTextOptions::None)
 		{
-			static std::wstring_convert<std::codecvt_utf8<wchar_t>> stringConverter;
-			auto utf8String = stringConverter.to_bytes(wString);
+			const auto text8 = JmUnicodeConversions::WStringToUtf8(wString);
 
-			this->DrawTextU(utf8String, textFormat, x, y, brush, options);
+			this->DrawTextU(text8, textFormat, x, y, brush, options);
 		}
 
 		inline void SetTransform(const Matrix3x2& transform)
@@ -2914,7 +2927,7 @@ namespace GmpiDrawing
 	class TessellationSink : public GmpiSdk::Internal::Object
 	{
 	public:
-		GMPIGUISDK_DEFINE_CLASS(TessellationSink, GmpiSdk::Internal::Object, GmpiDrawing_API::IMpTessellationSink);
+		GMPIGUISDK_DEFINE_CLASS(TessellationSink, GmpiSdk::Internal::Object, GmpiDrawing_API::IMpTessellationSink)
 
 		void AddTriangles(Triangle& triangles, uint32_t trianglesCount)
 		{
@@ -2931,7 +2944,7 @@ namespace GmpiDrawing
 	class BitmapRenderTarget : public Graphics_base
 	{
 	public:
-		GMPIGUISDK_DEFINE_CLASS(BitmapRenderTarget, Graphics_base, GmpiDrawing_API::IMpBitmapRenderTarget);
+		GMPIGUISDK_DEFINE_CLASS(BitmapRenderTarget, Graphics_base, GmpiDrawing_API::IMpBitmapRenderTarget)
 
 		Bitmap GetBitmap()
 		{
@@ -2975,6 +2988,7 @@ namespace GmpiDrawing
 	class ClipDrawingToBounds
 	{
 		Graphics& graphics;
+
 	public:
 		[[nodiscard]] ClipDrawingToBounds(Graphics& g, GmpiDrawing_API::MP1_RECT clipRect) :
 			graphics(g)

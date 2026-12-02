@@ -1,5 +1,5 @@
 #include "FileFinder.h"
-#include "./unicode_conversion.h"
+#include "unicode_conversion.h"
 #include "../shared/string_utilities.h"
 
 using namespace JmUnicodeConversions;

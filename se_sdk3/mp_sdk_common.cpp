@@ -6,9 +6,10 @@
 
 using namespace gmpi;
 
-// Only standalone plugins need entrypoint.
+// Only standalone SEM plugins need entrypoint.
 #if defined( SE_EDIT_SUPPORT ) || defined( SE_TARGET_PLUGIN )
-#define COMPILE_HOST_SUPPORT
+#error Dont't include this.
+//define COMPILE_HOST_SUPPORT
 #endif
 
 #ifndef COMPILE_HOST_SUPPORT
@@ -20,29 +21,28 @@ using namespace gmpi;
 class MpFactory: public IMpFactory2
 {
 	typedef std::map< std::pair<int32_t, std::wstring>, MP_CreateFunc2> MpPluginInfoMap;
-	typedef std::map< std::pair<int32_t, std::wstring>, MP_CreateFunc2 >::iterator MpPluginInfoIterator;
 
 public:
 	MpFactory( void ){};
 	virtual ~MpFactory( void ){};
 
 	/* IMpUnknown methods */
-	virtual int32_t MP_STDCALL queryInterface( const MpGuid& iid, void** returnInterface ) override;
+	int32_t queryInterface( const MpGuid& iid, void** returnInterface ) override;
 	GMPI_REFCOUNT_NO_DELETE
 
 	/* IMpFactory methods */
-	virtual int32_t MP_STDCALL createInstance(
+	int32_t createInstance(
 		const wchar_t* uniqueId,
 		int32_t subType,
 		IMpUnknown* host,
 		void** returnInterface ) override;
 
-	virtual int32_t MP_STDCALL createInstance2(
+	int32_t createInstance2(
 		const wchar_t* uniqueId,
 		int32_t subType,
 		void** returnInterface ) override;
 
-	virtual int32_t MP_STDCALL getSdkInformation( int32_t& returnSdkVersion, int32_t maxChars, wchar_t* returnCompilerInformation ) override;
+	int32_t getSdkInformation( int32_t& returnSdkVersion, int32_t maxChars, wchar_t* returnCompilerInformation ) override;
 
 	// Registration
 	int32_t RegisterPlugin( const wchar_t* uniqueId, int32_t subType, MP_CreateFunc2 create );
@@ -78,11 +78,6 @@ public:
 	}
 } grim_reaper;
 
-#if !defined(_M_X64) && defined(_MSC_VER)
-	// Export additional symbol without name decoration.
-	#pragma comment( linker, "/export:MP_GetFactory=_MP_GetFactory@4" )
-#endif
-
 // This is the DLL's main entry point.  It returns the factory.
 extern "C"
 
@@ -100,7 +95,7 @@ extern "C"
 
 
 VST_EXPORT
-int32_t MP_STDCALL MP_GetFactory( void** returnInterface )
+int32_t MP_GetFactory( void** returnInterface )
 {
 	// call queryInterface() to keep refcounting in sync
 	return Factory()->queryInterface( MP_IID_UNKNOWN, returnInterface );
@@ -112,6 +107,8 @@ int32_t RegisterPlugin( int subType, const wchar_t* uniqueId, MP_CreateFunc2 cre
 	return Factory( )->RegisterPlugin( uniqueId, subType, create );
 }
 
+#ifndef IS_SYNTHEDIT_SEM // then this is already defined in SynthEditLib
+
 // register plugin's XML with the factory. Deprecated.
 int32_t RegisterPluginXml( const char* /*xmlFile*/ )
 {
@@ -120,18 +117,20 @@ int32_t RegisterPluginXml( const char* /*xmlFile*/ )
 	return gmpi::MP_OK;
 }
 
+#endif
+
 // Factory methods
 
 int32_t MpFactory::RegisterPlugin( const wchar_t* uniqueId, int32_t subType, MP_CreateFunc2 create )
 {
-	MpPluginInfoIterator it = m_pluginMap.find( std::pair<int32_t, std::wstring>( subType, uniqueId ) );
+	auto it = m_pluginMap.find( std::pair<int32_t, std::wstring>( subType, uniqueId ) );
 
 	if( it == m_pluginMap.end( ) )
 	{
 #if defined(_DEBUG)
-		std::pair< MpPluginInfoIterator, bool > res =
+		auto res =
 #endif
-        m_pluginMap.insert( std::pair< std::pair<int32_t, std::wstring>, MP_CreateFunc2 >( std::pair<int32_t, std::wstring>( subType, std::wstring( uniqueId ) ), create ) );
+			m_pluginMap.insert({ { subType, std::wstring(uniqueId)}, create });
 
 #if defined(_DEBUG)
 		assert( res.second );
@@ -161,7 +160,7 @@ int32_t MpFactory::createInstance( const wchar_t* uniqueId, int32_t subType,
 	*returnInterface = 0; // if we fail for any reason, default return-val to NULL
 
 	/* search m_pluginMap for the requested IID */
-	MpPluginInfoIterator it = m_pluginMap.find( std::pair<int32_t, std::wstring>( subType, uniqueId ) );
+	auto it = m_pluginMap.find( std::pair<int32_t, std::wstring>( subType, uniqueId ) );
 	if( it == m_pluginMap.end( ) )
 	{
 		return MP_NOSUPPORT;
@@ -209,7 +208,7 @@ int32_t MpFactory::createInstance2( const wchar_t* uniqueId, int32_t subType,
 	*returnInterface = 0; // if we fail for any reason, default return-val to NULL
 
 	/* search m_pluginMap for the requested IID */
-	MpPluginInfoIterator it = m_pluginMap.find( std::pair<int32_t, std::wstring>( subType, uniqueId ) );
+	auto it = m_pluginMap.find( std::pair<int32_t, std::wstring>( subType, uniqueId ) );
 	if( it == m_pluginMap.end( ) )
 	{
 		return MP_NOSUPPORT;
@@ -283,12 +282,6 @@ int32_t MpFactory::getSdkInformation( int32_t& returnSdkVersion, int32_t maxChar
 
 // BLOB datatype
 
-MpBlob::MpBlob() :
-	size_(0),
-	data_(0)
-{
-}
-
 void MpBlob::setValueRaw(size_t size, const void* data)
 {
 	if (size_ != size)
@@ -349,6 +342,11 @@ bool MpBlob::operator==( const MpBlob& other ) const
 			return false;
 	}
 	return true;
+}
+
+bool MpBlob::operator!=(const MpBlob& other) const
+{
+	return !operator==(other);
 }
 
 bool MpBlob::compare( char* data, int size )

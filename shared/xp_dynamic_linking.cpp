@@ -3,9 +3,14 @@
 // Provide a cross-platform loading of dlls.
 
 #if defined(_WIN32)
+#undef  WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#undef  NOMINMAX
+#define NOMINMAX
 #include "windows.h"
 #else
 #include <dlfcn.h>
+#include <filesystem>
 #include "unicode_conversion.h"
 using namespace JmUnicodeConversions;
 #endif
@@ -19,12 +24,15 @@ namespace gmpi_dynamic_linking
 	typedef void* MP_DllHandle;
 #endif
 
+#ifndef SE_NO_EXTERNAL_MODULES   // BACKLOG S1b -- these three are the dlopen/dlsym/dlclose
+	// importers, and the Accept is that a Release TIDE binary imports none of them.
+	// dladdr (below, in the bundle-path helper) is NOT part of this and stays.
 	int32_t MP_DllLoad(DLL_HANDLE* dll_handle, const wchar_t* dll_filename)
 	{
 #if defined( _WIN32)
 		*dll_handle = (DLL_HANDLE) LoadLibraryW(dll_filename);
 #else
-		*dll_handle = (DLL_HANDLE) dlopen(WStringToUtf8(dll_filename).c_str(), 0);
+		*dll_handle = (DLL_HANDLE) dlopen(WStringToUtf8(dll_filename).c_str(), RTLD_LAZY); // glibc rejects mode 0 ("invalid mode"); macOS merely tolerated it.
 #endif
 		return *dll_handle == 0;
 	}
@@ -52,6 +60,7 @@ namespace gmpi_dynamic_linking
 #endif
 		return *returnFunction == 0;
 	}
+#endif // SE_NO_EXTERNAL_MODULES
 
     // Provide a static function to allow GetModuleHandleExA() to find dll name.
     void localFuncWithUNlikelyName3456()
@@ -85,7 +94,18 @@ namespace gmpi_dynamic_linking
         int rv = dladdr((void *)&localFuncWithUNlikelyName3456, &info);
         assert(rv != 0);
 
+#if defined(__APPLE__)
         return Utf8ToWstring(info.dli_fname);
+#else
+        // On Linux dladdr reports the main executable exactly as it was invoked, so
+        // launching './SynthEdit' would make everything derived from it (PlugIns,
+        // Resources) relative to the current working directory. Resolve it once, at
+        // first use, before anything has a chance to change directory.
+        static const std::wstring resolved =
+            Utf8ToWstring(std::filesystem::absolute(info.dli_fname).lexically_normal().string());
+
+        return resolved;
+#endif
     }
 #endif
 }

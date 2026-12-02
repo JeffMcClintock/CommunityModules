@@ -62,6 +62,8 @@ FetchContent_Declare(
 
 # disable building unwanted 'sfizz_render'
 set(SFIZZ_RENDER OFF CACHE INTERNAL "")
+# and the JACK client, which sfizz turns on (and requires libjack for) on Linux
+set(SFIZZ_JACK OFF CACHE INTERNAL "")
 FetchContent_MakeAvailable(sfizz)
 
 # -----------------------------------------------------------------------------

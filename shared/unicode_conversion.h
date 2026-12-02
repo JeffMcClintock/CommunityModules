@@ -8,26 +8,32 @@ using namespace JmUnicodeConversions;
 #include <string>
 #include <assert.h>
 #include <stdlib.h>	 // wcstombs() on Linux.
+#include <cstring>	 // strlen() on Linux.
 #if defined(_WIN32)
+#undef  WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#undef  NOMINMAX
+#define NOMINMAX
 #include "windows.h"
 #endif
+
+#include "unicode_conversion2.h"  // FastUnicode - deterministic scalar fallback (non-Windows)
+
+/*
+Windows uses the OS UTF-8 codec (MultiByteToWideChar/WideCharToMultiByte). Every
+other platform uses the hand-rolled FastUnicode scalar converters. simdutf was
+removed: its runtime CPU dispatch produced intermittent empty conversions on some
+CI kernels (icelake), and none of these paths need SIMD.
+*/
 
 namespace JmUnicodeConversions
 {
 
-inline std::string WStringToUtf8_mac(const std::wstring& p_cstring)
-{
-	const auto size = wcstombs(0, p_cstring.c_str(), 0);
-	std::string res;
-	res.resize(size);
-	wcstombs((char*)res.data(), p_cstring.c_str(), size);
-	return res;
-}
-
 inline std::string WStringToUtf8(const std::wstring& p_cstring )
 {
-#if defined(_WIN32)
     std::string res;
+
+#if defined(_WIN32)
     const size_t size = WideCharToMultiByte(
 		CP_UTF8,
 		0,
@@ -51,30 +57,24 @@ inline std::string WStringToUtf8(const std::wstring& p_cstring )
 		NULL,
 		NULL
 	);
-	return res;
 #else
-	return WStringToUtf8_mac(p_cstring);
+	// wchar_t is UTF-32 here; FastUnicode::WStringToUtf8 handles both UTF-16
+	// (surrogate pairs) and UTF-32 (direct codepoints) code units.
+	res = FastUnicode::WStringToUtf8(p_cstring);
 #endif
-}
-
-inline std::wstring Utf8ToWstring_mac(const std::string& p_string)
-{
-	const auto size = mbstowcs(0, p_string.c_str(), 0);
-	std::wstring res;
-	res.resize(size);
-	mbstowcs(const_cast<wchar_t*>(res.data()), p_string.c_str(), size);
 	return res;
 }
 
-inline std::wstring Utf8ToWstring( const std::string& p_string )
+inline std::wstring Utf8ToWstring(const char* pstr, size_t psize)
 {
-#if defined(_WIN32)
 	std::wstring res;
+
+#if defined(_WIN32)
 	const size_t size = MultiByteToWideChar(
 		CP_UTF8,
 		0,
-		p_string.data(),
-		static_cast<int>(p_string.size()),
+		pstr,
+		static_cast<int>(psize),
 		0,
 		0
 	);
@@ -84,21 +84,27 @@ inline std::wstring Utf8ToWstring( const std::string& p_string )
 	MultiByteToWideChar(
 		CP_UTF8,
 		0,
-		p_string.data(),
-		static_cast<int>(p_string.size()),
+		pstr,
+		static_cast<int>(psize),
 		const_cast<LPWSTR>(res.data()),
 		static_cast<int>(size)
 	);
-	return res;
 #else
-	return Utf8ToWstring_mac(p_string);
+	// wchar_t is UTF-32 here; decode to codepoints (no surrogate pairs) and copy.
+	const std::u32string u32 = FastUnicode::Utf8ToUtf32(std::string_view(pstr, psize));
+	res.assign(u32.begin(), u32.end());
 #endif
+	return res;
+}
+
+inline std::wstring Utf8ToWstring(const std::string& p_string)
+{
+	return Utf8ToWstring(p_string.data(), p_string.size());
 }
 
 inline std::wstring Utf8ToWstring(const char* p_string)
 {
-	std::string s(p_string);
-	return Utf8ToWstring(s);
+	return Utf8ToWstring(p_string, strlen(p_string));
 }
 
 #ifdef _WIN32
@@ -108,7 +114,12 @@ inline std::wstring Utf8ToWstring(const char* p_string)
         assert( sizeof(wchar_t) == 2 );
         return s;
     }
-    
+
+    inline std::wstring ToUtf16(const std::string& s)
+    {
+        return ToUtf16(Utf8ToWstring(s));
+    }
+
 #else
 /*
 #ifdef __INTEL__

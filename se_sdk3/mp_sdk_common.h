@@ -46,7 +46,7 @@
 // To simplify plugin development. All the headers for the GMPI/SEM
 // API and SDK are inlined together here. You need only include this one header to make a plugin.
 #include <assert.h>
-//#include <string.h> // for memcpy()
+#include <string.h> // for memcpy()
 #include <string>	// for std::wstring
 
 //==== cross-platform integer datatypes =====
@@ -71,7 +71,23 @@ namespace gmpi
 		uint16_t data3;
 		unsigned char data4[8];
 	};
+	
+	inline int MpGuidCompare(const struct MpGuid* a, const struct MpGuid* b)
+	{
+		if (a->data1 != b->data1)
+			return (a->data1 - b->data1);
+		if (a->data2 != b->data2)
+			return (a->data2 - b->data2);
+		if (a->data3 != b->data3)
+			return (a->data3 - b->data3);
+		return memcmp(a->data4, b->data4, sizeof(a->data4));
+	}
 
+	inline bool MpGuidEqual(const gmpi::MpGuid* a, const gmpi::MpGuid* b)
+	{
+		return (MpGuidCompare(a, b) == 0);
+	}
+	
 	inline bool
 	operator==( const gmpi::MpGuid& left, const gmpi::MpGuid& right )
 	{
@@ -98,6 +114,10 @@ namespace gmpi
 
 // Platform specific definitions.
 #if defined(_WIN32)
+#undef  WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#undef  NOMINMAX
+#define NOMINMAX
 #include "windows.h"
 #define MP_PLATFORM_WIN32	1
 #define MP_STDCALL		__stdcall
@@ -135,9 +155,9 @@ namespace gmpi
 
 // Handy macro to save typing.
 #define GMPI_QUERYINTERFACE1( INTERFACE_IID, CLASS_NAME ) \
-	int32_t MP_STDCALL queryInterface(const gmpi::MpGuid& iid, void** returnInterface) override \
+	int32_t queryInterface(const gmpi::MpGuid& iid, void** returnInterface) override \
 { \
-	*returnInterface = 0; \
+	*returnInterface = nullptr; \
 	if (iid == INTERFACE_IID || iid == gmpi::MP_IID_UNKNOWN ) \
 { \
 	*returnInterface = static_cast<CLASS_NAME*>(this); \
@@ -147,12 +167,13 @@ namespace gmpi
 	return gmpi::MP_NOSUPPORT; \
 }
 
+#ifndef GMPI_REFCOUNT
 #define GMPI_REFCOUNT int32_t refCount2_ = 1; \
-	int32_t MP_STDCALL addRef() override \
+	int32_t addRef() override \
 { \
 	return ++refCount2_; \
 } \
-	int32_t MP_STDCALL release() override \
+	int32_t release() override \
 { \
 	if (--refCount2_ == 0) \
 	{ \
@@ -160,22 +181,23 @@ namespace gmpi
 	return 0; \
 	} \
 	return refCount2_; \
-} \
+}
 
 #define GMPI_REFCOUNT_NO_DELETE	\
-	int32_t MP_STDCALL addRef() override \
+	int32_t addRef() override \
 { \
 	return 1; \
 } \
-	int32_t MP_STDCALL release() override \
+	int32_t release() override \
 { \
 	return 1; \
-} \
+}
+#endif
 
 #define GMPI_QUERYINTERFACE2( INTERFACE_IID, CLASS_NAME, BASE_CLASS ) \
-	int32_t MP_STDCALL queryInterface(const gmpi::MpGuid& iid, void** returnInterface) override \
+	int32_t queryInterface(const gmpi::MpGuid& iid, void** returnInterface) override \
 { \
-	*returnInterface = 0; \
+	*returnInterface = nullptr; \
 	if (iid == INTERFACE_IID ) \
 { \
 	*returnInterface = static_cast<CLASS_NAME*>(this); \
@@ -183,7 +205,7 @@ namespace gmpi
 	return gmpi::MP_OK; \
 } \
 return BASE_CLASS::queryInterface(iid, returnInterface); \
-} \
+}
 
 namespace gmpi
 {
@@ -215,10 +237,10 @@ struct MpEvent
 	int32_t timeDelta;	// Relative to block.
 	int32_t eventType;	// See MpEventType enumeration.
 	int32_t parm1;		// Pin index if needed.
-	int32_t parm2;		// Sizeof additional data. >4 implies extraData points to value.
-	int32_t parm3;		// Pin value (if 4 bytes or less).
-	int32_t parm4;		// Voice ID.
-	char* extraData;	// Additional data.
+	int32_t parm2;		// Sizeof pin data.
+	int32_t parm3;		// Pin value (if 1-4 bytes).
+	int32_t parm4;		// Pin value additional (if 5-8 bytes).
+	char* extraData;	// Additional pin data, if it's larger than 8 bytes.
 	MpEvent* next;		// Next event in list.
 };
 
@@ -341,7 +363,7 @@ public:
 
 enum MP_PinDirection{ MP_IN, MP_OUT };
 
-enum MP_PinDatatype{ MP_ENUM=0, MP_STRING=1, MP_MIDI=2, MP_FLOAT64, MP_BOOL=4, MP_AUDIO=5, MP_FLOAT32=6, MP_INT32=8, MP_INT64=9, MP_BLOB=10, MP_STRING_UTF8=12, MP_BLOB2 };
+enum MP_PinDatatype{ MP_ENUM=0, MP_STRING=1, MP_MIDI=2, MP_FLOAT64, MP_BOOL=4, MP_AUDIO=5, MP_FLOAT32=6, MP_INT32=8, MP_INT64=9, MP_BLOB=10, MP_STRING_UTF8=12, MP_OBJECT };
 
 // SynthEdit imbedded file.
 class IProtectedFile
@@ -360,7 +382,7 @@ enum MP_ProtectedFileSeekType{ PFST_BEGIN = 0, PFST_CURRENT = 1, PFST_END = 2 };
 class IProtectedFile2 : public IMpUnknown
 {
 public:
-	virtual int32_t MP_STDCALL read(void* buffer, int64_t size, int64_t* returnBytesRead = 0) = 0;
+	virtual int32_t MP_STDCALL read(void* buffer, int64_t size, int64_t* returnBytesRead = nullptr) = 0;
 	virtual int32_t MP_STDCALL seek(int64_t distanceToMove, int32_t moveMethod, int64_t* newStreamPosition) = 0;
 	virtual int32_t MP_STDCALL getSize(int64_t* returnValue) = 0;
 };
@@ -718,9 +740,9 @@ enum FieldType {
 	, MP_FT_IGNORE_PROGRAM_CHANGE
 	, MP_FT_PRIVATE
 	, MP_FT_AUTOMATION				// int
-	, MP_FT_AUTOMATION_SYSEX			// STRING
+	, MP_FT_AUTOMATION_SYSEX		// STRING
 	, MP_FT_DEFAULT					// same type as parameter
-	, MP_FT_GRAB						// (mouse down) bool
+	, MP_FT_GRAB					// (mouse down) bool
 	, MP_FT_NORMALIZED				// float
 	, MP_FT_STATEFUL				// bool
 	, MP_FT_HINT					// std::string
@@ -933,9 +955,9 @@ public:
 	{
 	}
 	~MpString();
-	virtual int32_t MP_STDCALL setData(const char* pData, int32_t pSize) override;
-	virtual int32_t MP_STDCALL getSize();// override;
-	virtual const char* MP_STDCALL getData();// override;
+	virtual int32_t setData(const char* pData, int32_t pSize) override;
+	virtual int32_t getSize();// override;
+	virtual const char* getData();// override;
 
 	gmpi::IMpUnknown* getUnknown();
 
@@ -943,7 +965,7 @@ public:
 
 	const std::string& str();
 
-	GMPI_QUERYINTERFACE1(gmpi::MP_IID_RETURNSTRING, gmpi::IString);
+	GMPI_QUERYINTERFACE1(gmpi::MP_IID_RETURNSTRING, gmpi::IString)
 	GMPI_REFCOUNT_NO_DELETE;
 };
 
@@ -957,15 +979,15 @@ public:
 		data(pData)
 		, size(pSize)
 	{};
-	virtual int32_t MP_STDCALL setData(const char* pData, int32_t pSize)// override
+	int32_t setData(const char* pData, int32_t pSize)// override
 	{
 		return gmpi::MP_FAIL;
 	}
-	virtual int32_t MP_STDCALL getSize()// override
+	virtual int32_t getSize()// override
 	{
 		return size;
 	}
-	virtual const char* MP_STDCALL getData()
+	virtual const char* getData()
 	{
 		return data;
 	}
@@ -975,7 +997,7 @@ public:
 		return static_cast<gmpi::IMpUnknown*>( this );
 	}
 
-	GMPI_QUERYINTERFACE1(gmpi::MP_IID_RETURNSTRING, gmpi::IString);
+	GMPI_QUERYINTERFACE1(gmpi::MP_IID_RETURNSTRING, gmpi::IString)
 	GMPI_REFCOUNT_NO_DELETE;
 };
 */
@@ -992,8 +1014,13 @@ typedef class gmpi::IMpPlugin* ( *MP_PluginCreateFunc )( class gmpi::IMpUnknown*
 typedef class gmpi::IMpUserInterface* ( *MP_GuiPluginCreateFunc )( class gmpi::IMpUnknown* host );
 
 // New generic object register.
+#ifdef SE_USE_LIB_FACTORY
+int32_t RegisterPlugin_lib(int subType, const wchar_t* uniqueId, MP_CreateFunc2 create);
+int32_t RegisterPluginWithXml_lib(int subType, const char* xml, MP_CreateFunc2 create);
+#else
 int32_t RegisterPlugin(int subType, const wchar_t* uniqueId, MP_CreateFunc2 create);
 int32_t RegisterPluginWithXml(int subType, const char* xml, MP_CreateFunc2 create);
+#endif
 
 // Parse plugin XML to describe one or more plugins with the factory. Deprecated.
 int32_t RegisterPluginXml( const char* xmlFile );
@@ -1004,7 +1031,7 @@ int32_t RegisterPluginXml( const char* xmlFile );
 #define PASTE_FUNC(x,y) PASTE_FUNC1(x,y,__LINE__)
 
 // Old way using Macro. macros are evil.
-#define GMPI_REGISTER( plugintype, className, pluginId ) namespace{ gmpi::IMpUnknown* PASTE_FUNC(create,className)(){ return static_cast<gmpi::IMpUnknown*> (new className()); }; int32_t PASTE_FUNC(r,className) = RegisterPlugin( plugintype, pluginId, &PASTE_FUNC(create,className) );}
+#define GMPI_REGISTER( plugintype, className, pluginId ) namespace{ gmpi::IMpUnknown* PASTE_FUNC(create,className)(){ return static_cast<gmpi::IMpUnknown*> (new className()); }; int32_t PASTE_FUNC(r,className) = SE_REGISTER_PLUGIN_FUNC( plugintype, pluginId, &PASTE_FUNC(create,className) );}
 
 // Ensure linker includes file in static-library. See also INIT_STATIC_FILE in UgDatabase.cpp
 #ifndef SE_DECLARE_INIT_STATIC_FILE
@@ -1017,17 +1044,25 @@ using namespace gmpi;
 
 namespace
 {
-	auto r = Register< Oscillator >::withId(L"MY Oscillator");
+	auto r = sesdk::Register< Oscillator >::withId(L"MY Oscillator");
 }
 
 */
+
+#ifdef SE_USE_LIB_FACTORY
+#define SE_REGISTER_PLUGIN_FUNC RegisterPlugin_lib
+#define SE_REGISTER_PLUGIN_WXML_FUNC RegisterPluginWithXml_lib
+#else
+#define SE_REGISTER_PLUGIN_FUNC RegisterPlugin
+#define SE_REGISTER_PLUGIN_WXML_FUNC RegisterPluginWithXml
+#endif
 
 namespace gmpi_gui_api
 {
 	class IMpGraphics2;
 }
 
-namespace gmpi
+namespace sesdk // was 'gmpi'
 {
 template< class moduleClass >
 class Register
@@ -1070,7 +1105,7 @@ class Register
 public:
 	static bool withId(const wchar_t* moduleIdentifier)
 	{
-		RegisterPlugin(subType((moduleClass*) nullptr), moduleIdentifier,
+		SE_REGISTER_PLUGIN_FUNC(subType((moduleClass*) nullptr), moduleIdentifier,
 			[]() -> gmpi::IMpUnknown* { return toUnknown(new moduleClass()); }
 		);
 
@@ -1079,7 +1114,7 @@ public:
 
 	static bool withXml(const char* xml)
 	{
-		RegisterPluginWithXml(subType((moduleClass*) nullptr), xml,
+		SE_REGISTER_PLUGIN_WXML_FUNC(subType((moduleClass*) nullptr), xml,
 			[]() -> gmpi::IMpUnknown* { return toUnknown(new moduleClass()); }
 		);
 
@@ -1088,6 +1123,8 @@ public:
 };
 
 } // namespace
+
+using namespace sesdk; // allow legacy code to omit the namespace, while still allowing a way to resolve conflicts with (real) GMPI
 
 // Helper for old hosts calling new-style plugins. Deprecated, use IMpLegacyInitialization instead.
 class IoldSchoolInitialisation
@@ -1105,7 +1142,7 @@ public:
 // BLOB - Binary datatype.
 struct MpBlob
 {
-	MpBlob();
+	MpBlob() {}
 	// copy constructor. supports use in standard containers.
 	MpBlob( const MpBlob& other )
 	{
@@ -1127,8 +1164,10 @@ struct MpBlob
 	{
 		setValueRaw((size_t)size, data);
 	}
+
 	const MpBlob &operator=( const MpBlob& other );
-	bool operator==( const MpBlob& other ) const;
+	bool operator==(const MpBlob& other) const;
+	bool operator!=(const MpBlob& other) const;
 	bool compare( char* data, int size );
 	bool operator!=( const MpBlob& other );
 	int32_t getSize() const;
@@ -1150,8 +1189,8 @@ private:
 		}
 	}
 
-	size_t size_;
-	char* data_;
+	size_t size_ = {};
+	char* data_ = {};
 };
 
 template <typename T>
@@ -1263,7 +1302,7 @@ template <typename T>
 inline void VariableFromRaw( int size, const void* data, T& returnValue )
 {
 	assert( size == sizeof(T) && "check pin datatype matches XML" ); // Have you re-scanned modules since last change?
-	memcpy( &returnValue, data, size );
+	memcpy( &returnValue, data, static_cast<size_t>(size));
 }
 
 template <>

@@ -1,3 +1,5 @@
+#include <atomic>
+#include <cstring>
 #include <memory>
 #include <thread>
 #include <mutex>

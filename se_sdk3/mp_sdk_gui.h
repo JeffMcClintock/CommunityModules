@@ -7,10 +7,10 @@
 #include <assert.h>
 #include "mp_sdk_common.h"
 
-#define REGISTER_GUI_PLUGIN( className, pluginId ) namespace{ gmpi::IMpUnknown* PASTE_FUNC(create, className)(){ return static_cast<gmpi::IMpUserInterface*> (new className(0)); }; int32_t PASTE_FUNC(r, className) = RegisterPlugin( gmpi::MP_SUB_TYPE_GUI, pluginId, &PASTE_FUNC(create, className) );}
+#define REGISTER_GUI_PLUGIN( className, pluginId ) namespace{ gmpi::IMpUnknown* PASTE_FUNC(create, className)(){ return static_cast<gmpi::IMpUserInterface*> (new className(0)); }; int32_t PASTE_FUNC(r, className) = SE_REGISTER_PLUGIN_FUNC( gmpi::MP_SUB_TYPE_GUI, pluginId, &PASTE_FUNC(create, className) );}
 
-#define GMPI_REGISTER_GUI( family, className, pluginId ) namespace{ gmpi::IMpUnknown* PASTE_FUNC(create, className)(){ return static_cast<class MpGuiBase2*>(new className()); }; int32_t PASTE_FUNC(r, className) = RegisterPlugin( family, pluginId, &PASTE_FUNC(create, className) );}
-//#define GMPI_REGISTER_CONTROLLER( className, pluginId ) namespace{ gmpi::IMpUnknown* PASTE_FUNC(create, className)(){ return static_cast<class gmpi::IMpController*>(new className()); }; int32_t PASTE_FUNC(r, className) = RegisterPlugin( gmpi::MP_SUB_TYPE_CONTROLLER, pluginId, &PASTE_FUNC(create, className) );}
+#define GMPI_REGISTER_GUI( family, className, pluginId ) namespace{ gmpi::IMpUnknown* PASTE_FUNC(create, className)(){ return static_cast<class MpGuiBase2*>(new className()); }; int32_t PASTE_FUNC(r, className) = SE_REGISTER_PLUGIN_FUNC( family, pluginId, &PASTE_FUNC(create, className) );}
+//#define GMPI_REGISTER_CONTROLLER( className, pluginId ) namespace{ gmpi::IMpUnknown* PASTE_FUNC(create, className)(){ return static_cast<class gmpi::IMpController*>(new className()); }; int32_t PASTE_FUNC(r, className) = SE_REGISTER_PLUGIN_FUNC( gmpi::MP_SUB_TYPE_CONTROLLER, pluginId, &PASTE_FUNC(create, className) );}
 
 /* best non-macro solution (allows use of templated classnames, which fail in macro due to commas in template defintion).
 template< class moduleClass >
@@ -19,7 +19,7 @@ class Register
 public:
 static gmpi::IMpUnknown* Gui(const wchar_t* moduleIdentifier)
 {
-return RegisterPlugin(gmpi::MP_SUB_TYPE_GUI, moduleIdentifier,
+return SE_REGISTER_PLUGIN_FUNC(gmpi::MP_SUB_TYPE_GUI, moduleIdentifier,
 []() -> gmpi::IMpUnknown* { return static_cast<gmpi::IMpUserInterface*> (new moduleClass(nullptr)); }
 }
 };
@@ -27,11 +27,11 @@ return RegisterPlugin(gmpi::MP_SUB_TYPE_GUI, moduleIdentifier,
 namespace
 {
 auto r1 = Register< SimpleGuiConverter<int, bool> >::Gui(L"SE IntToBool GUI");
-auto r2 = Register< BlobToText >::Gui(L"SE BlobToText GUI");
+auto r2 = sesdk::Register< BlobToText >::Gui(L"SE BlobToText GUI");
 }
 
 // This could be done with templated function returning pointer to moduleInfo (or surrogate).
-auto r = Register(BlobToText)->withId(L"SE BlobToText GUI");
+auto r = sesdk::Register(BlobToText)->withId(L"SE BlobToText GUI");
 */
 
 
@@ -187,7 +187,7 @@ class MpGuiBase_base :
 {
 public:
 	MpGuiBase_base(IMpUnknown* host);
-	virtual ~MpGuiBase_base() {} // need virtual destructor to support deletion via pointer-to-base.
+	virtual ~MpGuiBase_base() override {} // need virtual destructor to support deletion via pointer-to-base.
 
 	void initializePin( int pinId, MpGuiPinBase& pin, MpGuiBaseMemberPtr handler );
 	void initializePin( int pinId, MpGuiPinBase& pin, MpGuiBaseMemberIndexedPtr handler );
@@ -209,31 +209,31 @@ public:
 	}
 
 	// IMpUserInterface methods
-	virtual int32_t MP_STDCALL initialize() override {return gmpi::MP_OK;}
-	virtual int32_t MP_STDCALL setPin( int32_t pinId, int32_t voice, int32_t size, void* data ) override
+	virtual int32_t initialize() override {return gmpi::MP_OK;}
+	int32_t setPin( int32_t pinId, int32_t voice, int32_t size, void* data ) override
 	{
 		return GuiPinOwner::setPin( pinId, voice, size, data );
 	}
-	virtual int32_t MP_STDCALL notifyPin( int32_t pinId, int32_t voice ) override
+	int32_t notifyPin( int32_t pinId, int32_t voice ) override
 	{
 		return GuiPinOwner::notifyPin( pinId, voice );
 	}
-	virtual int32_t MP_STDCALL receiveMessageFromAudio( int32_t /*id*/, int32_t /*size*/, void* /*messageData*/ ) override { return gmpi::MP_OK; }
-	virtual int32_t MP_STDCALL onCreateContextMenu() override;
-	virtual int32_t MP_STDCALL onContextMenu( int32_t selection ) override;
+	int32_t receiveMessageFromAudio( int32_t /*id*/, int32_t /*size*/, void* /*messageData*/ ) override { return gmpi::MP_OK; }
+	int32_t onCreateContextMenu() override;
+	int32_t onContextMenu( int32_t selection ) override;
 
 	// IMpLegacyInitialization interface.
-	virtual int32_t MP_STDCALL setHost(IMpUnknown* host) override;
+	virtual int32_t setHost(IMpUnknown* host) override;
 	gmpi::IMpUserInterfaceHost* getHost(){ return patchMemoryHost_; }
 
-	virtual int32_t pinTransmit(int32_t pinId, int32_t size, const void* data, int32_t voice = 0) override
+	int32_t pinTransmit(int32_t pinId, int32_t size, const void* data, int32_t voice = 0) override
 	{
 		return getHost()->pinTransmit(pinId, size, (void*) data, voice);
 	}
 
 //	GMPI_QUERYINTERFACE1(gmpi::MP_IID_GUI_PLUGIN, gmpi::IMpUserInterface)
-	GMPI_REFCOUNT;
-	int32_t MP_STDCALL queryInterface( const gmpi::MpGuid& iid, void** returnInterface ) override
+	GMPI_REFCOUNT
+	int32_t queryInterface( const gmpi::MpGuid& iid, void** returnInterface ) override
 	{
 		*returnInterface = 0;
 
@@ -320,50 +320,49 @@ public:
 	}
 
 	// IMpUserInterface2 methods
-	virtual int32_t MP_STDCALL setHost( gmpi::IMpUnknown* host ) override;
-	virtual int32_t MP_STDCALL initialize() override;
+	int32_t setHost( gmpi::IMpUnknown* host ) override;
+	int32_t initialize() override;
 
 	gmpi::IMpUserInterfaceHost2* getHost(){ return patchMemoryHost_; }
 
 	// Pin updates come before initialize as each pin gets connected to whatever.
 	// Should we suport 'quiet' updates via bool flag or seperate method?
 	// mayby not, in a system that allows feedback, we can't guarentee all inputs will be set before initialise. It HAS to be ad-hoc. So getting premature notifications during setup don't matter much.
-	virtual int32_t MP_STDCALL setPin( int32_t pinId, int32_t voice, int32_t size, const void* data ) override
+	int32_t setPin( int32_t pinId, int32_t voice, int32_t size, const void* data ) override
 	{
 //		return GuiPinOwner::setPin2(pinId, voice, size, data); // faulty.
 		return GuiPinOwner::setPin(pinId, voice, size, data);
 	}
 
-	virtual int32_t MP_STDCALL notifyPin(int32_t pinId, int32_t voice) override
+	int32_t notifyPin(int32_t pinId, int32_t voice) override
 	{
 		return GuiPinOwner::notifyPin(pinId, voice);
 	}
 
-	virtual int32_t MP_STDCALL receiveMessageFromAudio(int32_t /*id*/, int32_t /*size*/, const void* /*messageData*/) override
+	int32_t receiveMessageFromAudio(int32_t /*id*/, int32_t /*size*/, const void* /*messageData*/) override
     { return gmpi::MP_UNHANDLED; }
 
-	virtual int32_t pinTransmit(int32_t pinId, int32_t size, const void* data, int32_t voice = 0) override
+	int32_t pinTransmit(int32_t pinId, int32_t size, const void* data, int32_t voice = 0) override
 	{
 		return getHost()->pinTransmit(pinId, size, data, voice);
 	}
 
 	// TODO pass actual interface.
-	virtual int32_t MP_STDCALL populateContextMenu(float /*x*/, float /*y*/, gmpi::IMpUnknown* /*contextMenuItemsSink*/) override
+	int32_t populateContextMenu(float /*x*/, float /*y*/, gmpi::IMpUnknown* /*contextMenuItemsSink*/) override
 	{
 		return gmpi::MP_UNHANDLED;
 	}
-	virtual int32_t MP_STDCALL onContextMenu(int32_t /*selection*/) override
+	int32_t onContextMenu(int32_t /*selection*/) override
 	{
 		return gmpi::MP_UNHANDLED;
 	}
 	// TODO pass drawing POINT, pass actual returnstring interface.
-	virtual int32_t MP_STDCALL getToolTip(float /*x*/, float /*y*/, gmpi::IMpUnknown* /*returnToolTipString*/) override
+	int32_t getToolTip(float /*x*/, float /*y*/, gmpi::IMpUnknown* /*returnToolTipString*/) override
 	{
 		return gmpi::MP_UNHANDLED;
 	}
 
-//	GMPI_QUERYINTERFACE1(gmpi::MP_IID_GUI_PLUGIN2, gmpi::IMpUserInterface2)
-	virtual int32_t MP_STDCALL queryInterface(const gmpi::MpGuid& iid, void** returnInterface) override
+	int32_t queryInterface(const gmpi::MpGuid& iid, void** returnInterface) override
 	{
 		*returnInterface = 0;
 
@@ -397,14 +396,14 @@ public:
 	SeGuiCompositedGfxBase(IMpUnknown* host);
 
 	// IMpGraphicsSynthEdit methods
-	virtual int32_t MP_STDCALL paint( HDC /*hDC*/ ) override{return gmpi::MP_OK;};
-	virtual int32_t MP_STDCALL measure( MpSize availableSize, MpSize& returnDesiredSize ) override;
-	virtual int32_t MP_STDCALL arrange( MpRect finalRect ) override;
-	virtual int32_t MP_STDCALL onLButtonDown( UINT flags, POINT point ) override;
-	virtual int32_t MP_STDCALL onMouseMove( UINT flags, POINT point ) override;
-	virtual int32_t MP_STDCALL onLButtonUp( UINT flags, POINT point ) override;
-	virtual int32_t MP_STDCALL openWindow( void ) override;
-	virtual int32_t MP_STDCALL closeWindow( void ) override;
+	virtual int32_t paint( HDC /*hDC*/ ) override{return gmpi::MP_OK;};
+	virtual int32_t measure( MpSize availableSize, MpSize& returnDesiredSize ) override;
+	virtual int32_t arrange( MpRect finalRect ) override;
+	virtual int32_t onLButtonDown( UINT flags, POINT point ) override;
+	virtual int32_t onMouseMove( UINT flags, POINT point ) override;
+	virtual int32_t onLButtonUp( UINT flags, POINT point ) override;
+	virtual int32_t openWindow( void ) override;
+	virtual int32_t closeWindow( void ) override;
 
 	void setCapture();
 	void releaseCapture();
@@ -414,7 +413,7 @@ public:
 	ISeGraphicsHostComposited* getGuiHost(){return guiHost_;};
 
 	// IMpLegacyInitialization interface.
-	virtual int32_t MP_STDCALL setHost(IMpUnknown* host) override;
+	virtual int32_t setHost(IMpUnknown* host) override;
 
 	GMPI_QUERYINTERFACE2(SE_IID_GRAPHICS_COMPOSITED, ISeGraphicsComposited, MpGuiBase)
 	GMPI_REFCOUNT
@@ -433,10 +432,10 @@ public:
 	virtual ~MpGuiWindowsGfxBase() {} // must be virtual so release () can delete cleanly.
 
 	// IMpGraphicsWinGdi methods.
-	virtual int32_t MP_STDCALL measure( MpSize availableSize, MpSize& returnDesiredSize ) override;
-	virtual int32_t MP_STDCALL arrange( MpRect finalRect ) override;
-	virtual int32_t MP_STDCALL openWindow( HWND parentWindow, HWND& returnWindowHandle ) override;
-	virtual int32_t MP_STDCALL closeWindow( void ) override;
+	virtual int32_t measure( MpSize availableSize, MpSize& returnDesiredSize ) override;
+	virtual int32_t arrange( MpRect finalRect ) override;
+	virtual int32_t openWindow( HWND parentWindow, HWND& returnWindowHandle ) override;
+	virtual int32_t closeWindow( void ) override;
 
 	// This handles the Windows message loop.
 	virtual LRESULT MsgProc( HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam );
@@ -446,11 +445,11 @@ public:
 	virtual int32_t RegisterWindowClass();
 	virtual int32_t UnRegisterWindowClass();
 
-	// Handle common windows messages. Uses MP_STDCALL only to ease switching user code to/from SeGuiCompositedGfxBase.
-	virtual int32_t MP_STDCALL paint(HDC hDC);
-	virtual int32_t MP_STDCALL onLButtonDown( UINT flags, POINT point );
-	virtual int32_t MP_STDCALL onLButtonUp( UINT flags, POINT point );
-	virtual int32_t MP_STDCALL onMouseMove( UINT flags, POINT point );
+	// Handle common windows messages. Uses only to ease switching user code to/from SeGuiCompositedGfxBase.
+	virtual int32_t paint(HDC hDC);
+	virtual int32_t onLButtonDown( UINT flags, POINT point );
+	virtual int32_t onLButtonUp( UINT flags, POINT point );
+	virtual int32_t onMouseMove( UINT flags, POINT point );
 	virtual int32_t onTimer();
 
 	void invalidateRect( RECT* invalidRect = 0, bool eraseBackground = true );
@@ -462,7 +461,7 @@ public:
 	IMpGraphicsWinGdi* getGuiHost(){return guiHost_;};
 
 	// IMpLegacyInitialization interface.
-	virtual int32_t MP_STDCALL setHost(IMpUnknown* host) override;
+	virtual int32_t setHost(IMpUnknown* host) override;
 
 	GMPI_QUERYINTERFACE2(MP_IID_GRAPHICS_WIN_GDI, IMpGraphicsWinGdi, MpGuiBase)
 	GMPI_REFCOUNT
@@ -486,7 +485,7 @@ public:
 	ISeGraphicsHostWinGdi* getGuiHost(){return seGuiHost_;};
 
 	// IMpLegacyInitialization interface.
-	virtual int32_t MP_STDCALL setHost(gmpi::IMpUnknown* host) override;
+	virtual int32_t setHost(gmpi::IMpUnknown* host) override;
 
 //	GMPI_QUERYINTERFACE2(MP_IID_GRAPHICS_WIN_GDI, IMpGraphicsWinGdi, MpGuiWindowsGfxBase)
 	GMPI_REFCOUNT
@@ -634,7 +633,8 @@ protected:
 		// new. Don't create temporary variable (wasteful for large blobs).
 		if( size == variableRawSize(value_) )
 		{
-			if( memcmp( variableRawData(value_), data, static_cast<size_t>(size)) == 0 )
+			// size 0: both empty, and either pointer may be null, which memcmp forbids.
+			if( size == 0 || memcmp( variableRawData(value_), data, static_cast<size_t>(size)) == 0 )
 			{
 				return false;
 			}
@@ -807,7 +807,8 @@ public:
 		// new: Don't create temporary variable (wasteful for large blobs).
 		if( size == variableRawSize(value_[index]) )
 		{
-			if( memcmp( variableRawData(value_[index]), data, size ) == 0 )
+			// size 0: both empty, and either pointer may be null, which memcmp forbids.
+			if( size == 0 || memcmp( variableRawData(value_[index]), data, size ) == 0 )
 			{
 				return false;
 			}

@@ -4,7 +4,6 @@
 #include <assert.h>
 #include <functional>
 #include <math.h>
-#include "../shared/xp_simd.h"
 
 /*
 #include "../se_sdk3/mp_midi.h"
@@ -29,7 +28,7 @@ namespace gmpi
 			// convert a normalized float to 7-bit
 			inline uint8_t floatToU7(float f)
 			{
-				return static_cast<uint8_t>(FastRealToIntTruncateTowardZero(0.5f + f * 127.f));
+				return static_cast<uint8_t>(static_cast<int32_t>(0.5f + f * 127.f));
 			}
 
 			// converts a 14-bit bipolar controler to a normalized value (between 0.0 and 1.0)
@@ -329,18 +328,19 @@ namespace gmpi
 
 		enum MessageType //: unsigned char
 		{
-			Utility = 0x0, // 32 bits Utility Messages 
-			System = 0x1, // 32 bits System Real Time and System Common Messages (except System Exclusive)
-			ChannelVoice32 = 0x2, // 32 bits MIDI 1.0 Channel Voice Messages
-			Data64 = 0x3, // 64 bits Data Messages (including System Exclusive)
-			ChannelVoice64 = 0x4, // 64 bits MIDI 2.0 Channel Voice Messages
-			Data128 = 0x5, // 128 bits Data Messages
-			Reserved = 0x6, // 32 bits Reserved for future definition by MMA/AME
+			Utility        = 0x0, //  32 bits Utility Messages 
+			System         = 0x1, //  32 bits System Real Time and System Common Messages (except System Exclusive)
+			ChannelVoice32 = 0x2, //  32 bits MIDI 1.0 Channel Voice Messages
+			Data64         = 0x3, //  64 bits Data Messages (including System Exclusive)
+			ChannelVoice64 = 0x4, //  64 bits MIDI 2.0 Channel Voice Messages
+			Data128        = 0x5, // 128 bits Data Messages
+			Reserved       = 0x6, //  32 bits Reserved for future definition by MMA/AME
 		};
 
 		enum Status //: unsigned char
 		{
 			PolyControlChange = 0x00,
+			PolyAssignableControlChange = 0x01,
 			RPN = 0x02,
 			NRPN = 0x03,
 			PolyBender = 0x06,
@@ -361,14 +361,14 @@ namespace gmpi
 		{
 			PolyModulation = 1, // Modulation
 			PolyBreath = 2, // Breath
-			PolyPitch = 3, // Absolute Pitch 7.25 – Section 4.2.14.2, see also Poly Bender
-			// 4–6 , // Reserved
+			PolyPitch = 3, // Absolute Pitch 7.25 ï¿½ Section 4.2.14.2, see also Poly Bender
+			// 4ï¿½6 , // Reserved
 			PolyVolume = 7, // Volume
 			PolyBalance = 8, // Balance
 			// 9 , // Reserved
 			PolyPan = 10, // Pan
 			PolyExpression = 11, // Expression
-			// 12–69 , // Reserved
+			// 12ï¿½69 , // Reserved
 			PolySoundController1 = 70, // Sound Controller 1 Sound Variation
 			PolySoundController2 = 71, // Sound Controller 2 Timbre/Harmonic Intensity
 			PolySoundController3 = 72, // Sound Controller 3 Release Time
@@ -379,7 +379,7 @@ namespace gmpi
 			PolySoundController8 = 77, //  Sound Controller 8 Vibrato Depth
 			PolySoundController9 = 78, //  Sound Controller 9 Vibrato Delay
 			PolySoundController10 = 79, //  Sound Controller 10 Undefined
-			// 80–90, //  Reserved
+			// 80ï¿½90, //  Reserved
 			PolyEffects1Depth = 91, //  Effects 1 Depth Reverb Send Level MMA RP-023 [MMA05]
 			PolyEffects2Depth = 92, //  Effects 2 Depth (formerly Tremolo Depth)
 			PolyEffects3Depth = 93, //  Effects 3 Depth Chorus Send Level MMA RP-023 [MMA05]
@@ -807,23 +807,34 @@ namespace gmpi
 				int16_t pitch;		// in MIDI semitones. hmm how do they handle microtuning?
 				uint8_t MidiKeyNumber;
 				bool held;
+				uint64_t sequence;	// Note-On order of the current occupant, see forEachExpressionTarget()
 			};
 
 			NoteInfo noteIds[128] = {};
 			int noteIdsRoundRobin = 0;
+			uint64_t noteOnSequence = 0;
 
 		public:
 			NoteMapper()
 			{
 				for (size_t i = 0; i < std::size(noteIds); ++i)
+				{
 					noteIds[i].MidiKeyNumber = static_cast<uint8_t>(i);
+					noteIds[i].noteId = -1; // no channel (id >> 7) matches a never-used slot
+				}
 			}
 
+			// Only a held slot owns its noteId. After Note-Off the id is deliberately left in place
+			// (FatMpeConverter routes release-tail pressure/brightness by channel with it), so a
+			// released slot must never be matched by id: a substitute key that once took a second
+			// finger on the same key would otherwise capture every later single press of that key
+			// arriving on the same MPE channel, until the plugin was reset.
+			// https://github.com/JeffMcClintock/SynthEdit-Tracking/issues/2
 			NoteInfo* findNote(int noteId)
 			{
 				for (int i = 0; i < 128; ++i)
 				{
-					if (noteIds[i].noteId == noteId)
+					if (noteIds[i].noteId == noteId && noteIds[i].held)
 					{
 						// _RPTN(0, "MPE found note %d\n", i);
 						return &noteIds[i];
@@ -838,7 +849,7 @@ namespace gmpi
 				int res = -1;
 				for (int i = 0; i < 128; ++i)
 				{
-					if (noteIds[i].noteId == noteId)
+					if (noteIds[i].noteId == noteId && noteIds[i].held)
 					{
 						res = i;
 						break;
@@ -868,7 +879,59 @@ namespace gmpi
 
 				noteIds[res].held = true;
 				noteIds[res].noteId = noteId;
+				noteIds[res].sequence = ++noteOnSequence;
 				return noteIds[res];
+			}
+
+			// Channel Mode messages that end every note on a channel: All Sound Off (120) and
+			// All Notes Off (123).
+			static bool impliesAllNotesOff(int controllerNumber)
+			{
+				return controllerNumber == 120 || controllerNumber == 123;
+			}
+
+			// Release every held slot whose MPE channel satisfies inScope(channel), calling
+			// onRelease(slot) for each so the caller can emit the matching Note-Off. Without this
+			// a note whose Note-Off never arrives (All Notes Off from the host, a dropped message)
+			// keeps its natural key held forever, and every later press of that key is rotated
+			// onto a substitute key.
+			template <typename ChannelPredicate, typename OnRelease>
+			void releaseHeldNotes(ChannelPredicate inScope, OnRelease onRelease)
+			{
+				for (auto& info : noteIds)
+				{
+					if (info.held && inScope(info.noteId >> 7))
+					{
+						info.held = false;
+						onRelease(info);
+					}
+				}
+			}
+
+			// The notes a Member Channel's per-note expression (pressure, brightness) applies to:
+			// every note still held on the channel, plus the note most recently started on it
+			// (the largest Note-On sequence number) even after its Note-Off, so a release tail
+			// keeps following the controller until the channel is reused for a new note. Older
+			// released notes on the channel are dead and get nothing. Not used for pitch bend,
+			// which the MPE spec stops at Note-Off.
+			template <typename F>
+			void forEachExpressionTarget(int channel, F f)
+			{
+				NoteInfo* latest = nullptr;
+				for (auto& info : noteIds)
+				{
+					if (channel != (info.noteId >> 7))
+						continue;
+
+					if (info.held)
+						f(info);
+
+					if (!latest || info.sequence > latest->sequence)
+						latest = &info;
+				}
+
+				if (latest && !latest->held)
+					f(*latest);
 			}
 		};
 
@@ -964,11 +1027,14 @@ namespace gmpi
 
 			void processMidi(const midi::message_view msg, int timestamp, std::function<void(const midi::message_view, int timestamp)> sink)
 			{
-				// MIDI 2.0 messages need no conversion
+				// MIDI 2.0 messages need no conversion â€” pass through and return. Without the
+				// return, the code below would also attempt to decode the bytes as MIDI 1.0,
+				// which would either produce a garbage extra dispatch or assert on a malformed
+				// message.
 				if (gmpi::midi_2_0::isMidi2Message(msg))
 				{
-					// no conversion.
 					sink(msg, timestamp);
+					return;
 				}
 
 				const auto header = gmpi::midi_1_0::decodeHeader(msg);
@@ -979,13 +1045,30 @@ namespace gmpi
 				{
 					auto note = midi_1_0::decodeNote(msg);
 
-					const auto msgout = gmpi::midi_2_0::makeNoteOnMessage(
-						note.noteNumber,
-						note.velocity,
-						header.channel
-					);
+					// MIDI 1.0 convention: NoteOn with velocity 0 is a NoteOff. Translate here
+					// so receivers on the MIDI 2.0 side see the intended semantic event rather
+					// than a zero-velocity attack. The original velocity (0) is preserved so
+					// release-velocity consumers see the expected value.
+					if (msg[2] == 0)
+					{
+						const auto msgout = gmpi::midi_2_0::makeNoteOffMessage(
+							note.noteNumber,
+							note.velocity,
+							header.channel
+						);
 
-					sink({ msgout.m }, timestamp);
+						sink({ msgout.m }, timestamp);
+					}
+					else
+					{
+						const auto msgout = gmpi::midi_2_0::makeNoteOnMessage(
+							note.noteNumber,
+							note.velocity,
+							header.channel
+						);
+
+						sink({ msgout.m }, timestamp);
+					}
 				}
 				break;
 
@@ -1067,7 +1150,7 @@ namespace gmpi
 						incoming_rpn[header.channel] = NULL_RPN;	// NRPNs are coming, cancel RPNS msgs
 						break;
 
-					case 6:	// RPN_CONTROLLER MSB
+					case 6:	// Data Entry MSB â€” completes whichever of RPN or NRPN is active.
 					{
 						cntrl_update_msb(incoming_rpn_value, static_cast<short>(msg[2]));
 
@@ -1080,11 +1163,23 @@ namespace gmpi
 							);
 							sink({ msgout.m }, timestamp);
 						}
-						else
+						else if (incoming_nrpn[header.channel] != NULL_RPN)
 						{
 							const auto msgout = gmpi::midi_2_0::makeNrpnRaw(
-								incoming_rpn[header.channel],
-								gmpi::midi::utils::scaleUp(incoming_rpn_value, 14, 32), // 14 bit value converted to 32-bit value.
+								incoming_nrpn[header.channel],  // was incoming_rpn â€” a bug: always NULL_RPN here.
+								gmpi::midi::utils::scaleUp(incoming_rpn_value, 14, 32),
+								header.channel
+							);
+							sink({ msgout.m }, timestamp);
+						}
+						else
+						{
+							// No RPN/NRPN selected â€” data-entry CC 6 is a plain CC in its own right.
+							// Pass through as a MIDI 2.0 ControlChange so MIDI-Learn bindings on CC 6
+							// itself still work.
+							const auto msgout = gmpi::midi_2_0::makeController(
+								controller.controllerNumber,
+								controller.value,
 								header.channel
 							);
 							sink({ msgout.m }, timestamp);
@@ -1092,7 +1187,7 @@ namespace gmpi
 					}
 					break;
 
-					case 38:	// RPN_CONTROLLER LSB
+					case 38:	// Data Entry LSB â€” completes the current RPN/NRPN with fine resolution.
 					{
 						cntrl_update_lsb(incoming_rpn_value, static_cast<short>(msg[2]));
 
@@ -1100,22 +1195,31 @@ namespace gmpi
 						{
 							const auto msgout = gmpi::midi_2_0::makeRpnRaw(
 								incoming_rpn[header.channel],
-								gmpi::midi::utils::scaleUp(incoming_rpn_value, 14, 32), // 14 bit value converted to 32-bit value.
+								gmpi::midi::utils::scaleUp(incoming_rpn_value, 14, 32),
 								header.channel
 							);
-
+							sink({ msgout.m }, timestamp);
+						}
+						else if (incoming_nrpn[header.channel] != NULL_RPN)
+						{
+							const auto msgout = gmpi::midi_2_0::makeNrpnRaw(
+								incoming_nrpn[header.channel],  // was incoming_rpn â€” a bug: always NULL_RPN here.
+								gmpi::midi::utils::scaleUp(incoming_rpn_value, 14, 32),
+								header.channel
+							);
 							sink({ msgout.m }, timestamp);
 						}
 						else
 						{
-							const auto msgout = gmpi::midi_2_0::makeNrpnRaw(
-								incoming_rpn[header.channel],
-								gmpi::midi::utils::scaleUp(incoming_rpn_value, 14, 32), // 14 bit value converted to 32-bit value.
+							// See the CC 6 MSB branch â€” CC 38 on its own is a plain CC too.
+							const auto msgout = gmpi::midi_2_0::makeController(
+								controller.controllerNumber,
+								controller.value,
 								header.channel
 							);
 							sink({ msgout.m }, timestamp);
 						}
-						}
+					}
 					break;
 
 					default:
@@ -1220,13 +1324,30 @@ namespace gmpi
 
 			void processMidi(const midi::message_view msg, int timestamp)
 			{
-				// MIDI 2.0 messages need no conversion
+				// MIDI 2.0 messages need no conversion. Return here, else the bytes would also be
+				// decoded as MIDI 1.0 below and, on group 0, forwarded a second time.
 				if (gmpi::midi_2_0::isMidi2Message(msg))
 				{
-					// no conversion.
 					sink(msg, timestamp);
+					return;
 				}
 				const auto header = midi_1_0::decodeHeader(msg);
+
+				// All Notes Off / All Sound Off end every note this converter allocated a key for:
+				// on a Master Channel the whole Zone, on a Member Channel that channel only. The
+				// Note-Offs are emitted here because the keys handed out are not the keys played,
+				// so a receiver cannot derive them from the pass-through message.
+				if (midi_1_0::status_type::ControlChange == header.status && impliesAllNotesOff(msg[1]))
+				{
+					const bool wholeZone = header.channel == lowerZoneMasterChannel || header.channel == upperZoneMasterChannel;
+					releaseHeldNotes(
+						[&](int channel) { return wholeZone || channel == header.channel; },
+						[&](const NoteInfo& info)
+						{
+							const auto msgout = gmpi::midi_2_0::makeNoteOffMessage(info.MidiKeyNumber, 0.0f);
+							sink({ msgout.m }, timestamp);
+						});
+				}
 
 				// 'Master' MIDI Channels are reserved for conveying messages that apply to the entire Zone.
 				// Just convert to MIDI 2.0 and pass them though unchanged.
@@ -1245,7 +1366,7 @@ namespace gmpi
 					const auto MpeId = note.noteNumber | (header.channel << 7);
 					auto& keyInfo = allocateNote(MpeId, note.noteNumber);
 
-					//			_RPTN(0, "MPE Note-on %d => %d\n", note.noteNumber, keyInfo.MidiKeyNumber);
+					// _RPTN(0, "MPE Note-on %d => %d\n", note.noteNumber, keyInfo.MidiKeyNumber);
 
 					// Values for per-note controls	must be tracked and stored on all Member Channels,
 					// even when no note is playing, to provide an initial state for a new note
@@ -1500,6 +1621,29 @@ namespace gmpi
 					}
 				}
 
+				// All Notes Off / All Sound Off end every note this converter allocated a key for:
+				// on a Master Channel the whole Zone, on a Member Channel that channel only. The
+				// Note-Offs are emitted here because the keys handed out are not the keys played,
+				// so a receiver cannot derive them from the pass-through message.
+				if (gmpi::midi_2_0::Status::ControlChange == header.status && impliesAllNotesOff(gmpi::midi_2_0::decodeController(msg).type))
+				{
+					const int channel = header.channel;
+					releaseHeldNotes(
+						[&](int noteChannel)
+						{
+							if (channel == lowerZoneMasterChannel)
+								return lower_zone_size > 0 && noteChannel <= lower_zone_size;
+							if (channel == upperZoneMasterChannel)
+								return upper_zone_size > 0 && noteChannel >= 15 - upper_zone_size;
+							return noteChannel == channel;
+						},
+						[&](const NoteInfo& info)
+						{
+							const auto msgout = gmpi::midi_2_0::makeNoteOffMessage(info.MidiKeyNumber, 0.0f);
+							sink({ msgout.m }, timestamp);
+						});
+				}
+
 				// 'Master' MIDI Channels are reserved for conveying messages that apply to the entire Zone.
 				if (header.channel == lowerZoneMasterChannel || header.channel == upperZoneMasterChannel)
 				{
@@ -1647,20 +1791,19 @@ namespace gmpi
 				{
 					channelPressure[header.channel] = gmpi::midi_2_0::decodeController(msg).value;
 
-					// find whatever note/s are playing on this channel.
-					for (auto& info : noteIds)
+					// Pressure applies to every note still held on this channel, plus the note most
+					// recently started on it even after its Note-Off: the release tail keeps following
+					// the controller until the channel is reused. See forEachExpressionTarget().
+					forEachExpressionTarget(header.channel, [&](const NoteInfo& info)
 					{
-						if (/*info.held &&*/ header.channel == (info.noteId >> 7))
-						{
-							//					_RPTN(0, "MPE: Pressure %d %f\n", info.MidiKeyNumber, normalised);
-							const auto msgout = gmpi::midi_2_0::makePolyPressure(
-								info.MidiKeyNumber,
-								channelPressure[header.channel]
-							);
+						//					_RPTN(0, "MPE: Pressure %d %f\n", info.MidiKeyNumber, normalised);
+						const auto msgout = gmpi::midi_2_0::makePolyPressure(
+							info.MidiKeyNumber,
+							channelPressure[header.channel]
+						);
 
-							sink({ msgout.m }, timestamp);
-						}
-					}
+						sink({ msgout.m }, timestamp);
+					});
 				}
 				break;
 
@@ -1674,21 +1817,20 @@ namespace gmpi
 
 					channelBrightness[header.channel] = controller.value;
 
-					// find whatever note/s are playing on this channel.
-					for (auto& info : noteIds)
+					// Brightness applies to every note still held on this channel, plus the note most
+					// recently started on it even after its Note-Off: the release tail keeps following
+					// the controller until the channel is reused. See forEachExpressionTarget().
+					forEachExpressionTarget(header.channel, [&](const NoteInfo& info)
 					{
-						if (/*info.held &&*/ header.channel == (info.noteId >> 7))
-						{
-							const auto msgout = gmpi::midi_2_0::makePolyController(
-								info.MidiKeyNumber,
-								gmpi::midi_2_0::PolySoundController5, // Brightness
-								channelBrightness[header.channel]
-							);
+						const auto msgout = gmpi::midi_2_0::makePolyController(
+							info.MidiKeyNumber,
+							gmpi::midi_2_0::PolySoundController5, // Brightness
+							channelBrightness[header.channel]
+						);
 
-							sink({ msgout.m }, timestamp);
-							//					_RPTN(0, "MPE: Brightness %d %f (%d)\n", info.MidiKeyNumber, channelBrightness[header.channel], msg[2]);
-						}
-					}
+						sink({ msgout.m }, timestamp);
+						//					_RPTN(0, "MPE: Brightness %d %f (%d)\n", info.MidiKeyNumber, channelBrightness[header.channel], msg[2]);
+					});
 				}
 				break;
 				}
@@ -1724,6 +1866,9 @@ namespace gmpi
 			}
 		};
 
+#pragma warning( push )
+#pragma warning( disable : 26495 ) // midi2NoteToKey' is uninitialized
+
 		// Convert MIDI 2.0 to MIDI 1.0
 		class MidiConverter1
 		{
@@ -1733,8 +1878,9 @@ namespace gmpi
 
 			struct avoidRepeatedCCs
 			{
-				float unquantized;
-				uint8_t quantized;
+				// out-of-range value to trigger initial update.
+				float unquantized = -1.0f;
+				uint8_t quantized = 255;
 			};
 			avoidRepeatedCCs ControlChangeValue[128];
 
@@ -1747,15 +1893,7 @@ namespace gmpi
 					midi2NoteToKey[i] = static_cast<uint8_t>(i);
 					midi2NoteTune[i] = static_cast<float>(i);
 				}
-
-				for (auto& q : ControlChangeValue)
-				{
-					// out-of-range value to trigger initial update.
-					q.quantized = 255;
-					q.unquantized = -1.f;
-				}
 			}
-
 
 			void processMidi(const midi::message_view msg, int timestamp)
 			{
@@ -1801,7 +1939,7 @@ namespace gmpi
 					};
 
 					sink({ msgout }, timestamp);
-				}
+			}
 				break;
 
 				case gmpi::midi_2_0::NoteOff:
@@ -1949,6 +2087,8 @@ namespace gmpi
 		};
 	}
 };
+
+#pragma warning( pop ) // midi2NoteToKey' is uninitialized
 
 	} // midi_2_0
 }

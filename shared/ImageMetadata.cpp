@@ -2,6 +2,7 @@
 #include <vector>
 #include <algorithm>
 #include "ImageMetadata.h"
+#include "LegacyGdiMetrics.h"
 
 using namespace std;
 using namespace gmpi_sdk;
@@ -122,6 +123,10 @@ void ImageMetadata::Serialise(mp_shared_ptr<gmpi::IProtectedFile2> stream)
 
 	for (auto& line : lines)
 	{
+		// comments are lines begining with a semicolon ; like this
+		if (!line.empty() && line[0] == ';')
+			continue;
+		
 		// Split to words.
 		std::vector<std::string> words;
 		words.clear();
@@ -130,7 +135,7 @@ void ImageMetadata::Serialise(mp_shared_ptr<gmpi::IProtectedFile2> stream)
 		{
 //			bool found_image_size = false;
 
-			if (words.size()  > 0)
+			if (words.size() > 0)
 			{
 				//				_RPT1(_CRT_WARN, "%s\n", words[0] );
 				if (words[0] == "type")
@@ -163,8 +168,8 @@ void ImageMetadata::Serialise(mp_shared_ptr<gmpi::IProtectedFile2> stream)
 				{
 					if (words.size() > 2)
 					{
-						frameSize.width = (float) StringToInt(words[1]);
-						frameSize.height = (float)StringToInt(words[2]);
+						frameSize.width = StringToInt(words[1]);
+						frameSize.height = StringToInt(words[2]);
 //						found_image_size = true;
 					}
 				}
@@ -195,8 +200,8 @@ void ImageMetadata::Serialise(mp_shared_ptr<gmpi::IProtectedFile2> stream)
 				{
 					if (words.size() > 1)
 					{
-						handle_range_lo = (float)StringToInt(words[1]);
-						handle_range_hi = (float)StringToInt(words[2]);
+						handle_range_lo = StringToInt(words[1]);
+						handle_range_hi = StringToInt(words[2]);
 					}
 				}
 
@@ -318,10 +323,11 @@ void SkinMetadata::Serialise(mp_shared_ptr<gmpi::IProtectedFile2> stream)
 					if( words.size() > 1 )
 					{
 						string category = words[1];
-						transform(category.begin(), category.end(), category.begin(), towlower);
+						transform(category.begin(), category.end(), category.begin(), [](unsigned char c) { return std::tolower(c); });
 
-						fonts_.push_back(category);
-						current = &(fonts_.back());
+						fonts_.push_back(std::make_unique<FontMetadata>(category));
+
+						current = fonts_.back().get();
 					}
 				}
 
@@ -337,7 +343,7 @@ void SkinMetadata::Serialise(mp_shared_ptr<gmpi::IProtectedFile2> stream)
 
 					if (words[0] == "font-size")
 					{
-						current->pixelHeight_ = current->size_ = StringToInt(words[1]);
+						current->size_ = StringToInt(words[1]);
 					}
 
 					if (words[0] == "vst3-vertical-offset")
@@ -356,15 +362,24 @@ void SkinMetadata::Serialise(mp_shared_ptr<gmpi::IProtectedFile2> stream)
 					{
 						current->pixelWidth_ = StringToInt(words[1]);
 					}
+					if (words[0] == "cell-height")
+					{
+						// Modern, cross-platform layout directive. Drives both the widget
+						// box height (TextWidget::getSize) and the DirectWrite/CoreText
+						// bodyHeight (Widget::InitTextFormat) without any GDI involvement.
+						// Implies modern rendering — overrides any legacy-vertical-offset.
+						current->pixelHeight_ = StringToInt(words[1]);
+						current->verticalSnapBackwardCompatibilityMode = false;
+					}
 
 					if( words[0] == "font-color" )
 					{
-						int c;
+						uint32_t c;
 						if (words[1][0] == '#')
 						{
 							const int p_base = 16;
 							char* temp;
-							c = static_cast<int>(strtol(words[1].c_str() + 1, &temp, p_base));
+							c = static_cast<uint32_t>(strtol(words[1].c_str() + 1, &temp, p_base));
 						}
 						else
 						{
@@ -380,12 +395,12 @@ void SkinMetadata::Serialise(mp_shared_ptr<gmpi::IProtectedFile2> stream)
 						//{
 						//	current->backgroundColor_ = 0; // transparent black.
 						//}
-						int c;
+						uint32_t c;
 						if (words[1][0] == '#')
 						{
 							const int p_base = 16;
 							char* temp;
-							c = static_cast<int>(strtol(words[1].c_str() + 1, &temp, p_base));
+							c = static_cast<uint32_t>(strtol(words[1].c_str() + 1, &temp, p_base));
 						}
 						else
 						{
@@ -444,6 +459,14 @@ void SkinMetadata::Serialise(mp_shared_ptr<gmpi::IProtectedFile2> stream)
 							current->flags_ |= TTL_UNDERLINE;
 						}
 					}
+					
+					if( words[0] == "font-style" )
+					{
+						if( tolower(words[1][0]) == 'i' ) // Italic
+						{
+							current->flags_ |= TTL_ITALIC;
+						}
+					}
 				}
 			}
 		}
@@ -452,23 +475,52 @@ void SkinMetadata::Serialise(mp_shared_ptr<gmpi::IProtectedFile2> stream)
 	// compensate for incomplete font information.
 	for (auto&f : fonts_)
 	{
-		if (f.faceFamilies_.empty())
+		if (f->faceFamilies_.empty())
 		{
-			f.faceFamilies_.push_back("Verdana");
+			f->faceFamilies_.push_back("Verdana");
+		}
+
+		// If the skin did not provide an explicit cell height (via cell-height,
+		// GDI_pixelHeight, or a SE 1.5 plugin-bundled value), fall back to the
+		// hardcoded SE 1.5 GDI metrics table. Same table on Windows and macOS.
+		// pixelWidth_ feeds EditWidget::default_text_size (and SE 1.5
+		// EditWidget::getSize minWidth, still commented out). A skin that uses
+		// cell-height fully bypasses the table for the height; pixelWidth_
+		// remains 0 in that path, which EditWidget treats as no-minimum.
+		if (f->pixelHeight_ == 0)
+		{
+			const bool bold = (f->flags_ & TTL_BOLD) != 0;
+			const bool italic = (f->flags_ & TTL_ITALIC) != 0;
+			const auto gdi = LegacyGdiMetrics::lookup(f->faceFamilies_[0], f->size_, bold, italic);
+			f->pixelHeight_ = gdi.height;
+			if (f->pixelWidth_ == 0) f->pixelWidth_ = gdi.width;
 		}
 	}
 }
 
 const FontMetadata* SkinMetadata::getFont(std::string category) const
 {
-	transform(category.begin(), category.end(), category.begin(), towlower);
+	transform(category.begin(), category.end(), category.begin(), [](unsigned char c) { return std::tolower(c); });
 
-	for( auto it = fonts_.begin(); it != fonts_.end(); ++it )
+	for (auto& f : fonts_)
 	{
-		if( ( *it ).category_ == category )
+		if( f->category_ == category )
 		{
-			return &( *it );
+			return f.get();
 		}
 	}
-	return &defaultFont_;
+	return defaultFont_.get();
+}
+
+SkinMetadata::SkinMetadata()
+{
+	defaultFont_ = std::make_unique<FontMetadata>("default");
+	defaultFont_->faceFamilies_.push_back("Arial");
+	// Populate GDI metrics for the default font from the legacy table.
+	{
+		const auto gdi = LegacyGdiMetrics::lookup("Arial", defaultFont_->size_, false, false);
+		defaultFont_->pixelWidth_ = gdi.width;
+		defaultFont_->pixelHeight_ = gdi.height;
+	}
+	defaultFont_->color_ = 0xff000000 | GmpiDrawing::Color::Black; // From SE.
 }

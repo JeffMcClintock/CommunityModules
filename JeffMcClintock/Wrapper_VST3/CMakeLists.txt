@@ -39,18 +39,9 @@ DOWNLOAD_ONLY YES              # we only need sources; actual add_subdirectory h
 )
 set(VST3_SDK_PATH ${vst3_sdk_SOURCE_DIR})
 
-# SYNTHEDIT SDK
-message(STATUS "Fetching GMPI from github")
-#note: SOURCE_SUBDIR is a subfolder with NO cmake file
-FetchContent_Declare(
-  se_sdk3
-  GIT_REPOSITORY https://github.com/JeffMcClintock/SynthEdit_SDK
-  GIT_TAG origin/master
-  SOURCE_SUBDIR help
-)
-FetchContent_MakeAvailable(se_sdk3)
-set(SE_SDK_PATH ${se_sdk3_SOURCE_DIR}/se_sdk3)
-set(SE_SHARED_PATH ${se_sdk3_SOURCE_DIR}/shared)
+# SYNTHEDIT SDK: the copy in this repo, the same one the headers come from.
+set(SE_SDK_PATH ${CMAKE_CURRENT_SOURCE_DIR}/../../se_sdk3)
+set(SE_SHARED_PATH ${CMAKE_CURRENT_SOURCE_DIR}/../../shared)
 
 # Main project files
 set(MAIN_SOURCE_FILES

@@ -2,7 +2,7 @@
 #include <algorithm>
 #include "../shared/ImageMetadata.h"
 #include "../shared/ImageCache.h"
-#include "../shared/xp_simd.h"
+
 //#ifdef _DEBUG
 #include <iostream>
 //#endif
@@ -11,19 +11,21 @@ class skinBitmap : public ImageCacheClient
 {
 protected:
 	GmpiDrawing::Bitmap bitmap_;
-	ImageMetadata* bitmapMetadata_;
+	ImageMetadata* bitmapMetadata_ = {};
 
-	GmpiDrawing::Point m_ptPrev;
+	GmpiDrawing::Point m_ptPrev = {};
 //	bool smallDragSuppression;
-	float m_rot_mode;
-	int drawAt;
-	bool hitTestPixelAccurate;
-
+	float m_rot_mode = 0;
+	int drawAt = 0;
+	bool hitTestPixelAccurate = true;
+	std::vector<uint64_t> fastHitTestPixels;
+	int fastHitTestStride = 0;
+	
 	// Rotary switch mode.
-	int m_rotary_steps;
-	float m_rotary_switch_start_angle; // from 0.0 (3oclock) to 1.0
-	float m_rotary_switch_range; // from 0.0 to 1.0 (360 degrees)
-	int last_frame_idx;
+	int m_rotary_steps = {};
+	float m_rotary_switch_start_angle = 0.0f; // from 0.0 (3oclock) to 1.0
+	float m_rotary_switch_range = 0.0f; // from 0.0 to 1.0 (360 degrees)
+	int last_frame_idx = 0;
 	int rotary_current_step = 0;
 
 	// Uses co-ords relative to widget (needs offset applied before use) 
@@ -56,7 +58,10 @@ protected:
 		{
 			if (!hitTestPixelAccurate)
 			{
-				GmpiDrawing::Rect backgroundRect(0, 0, (float)bitmapMetadata_->frameSize.width, (float)bitmapMetadata_->frameSize.height);
+				// Background is drawn offset by the padding (see renderBitmap), so the hit-test rect must match.
+				const float bgLeft = bitmapMetadata_->padding_left;
+				const float bgTop = bitmapMetadata_->padding_top;
+				GmpiDrawing::Rect backgroundRect(bgLeft, bgTop, bgLeft + (float)bitmapMetadata_->frameSize.width, bgTop + (float)bitmapMetadata_->frameSize.height);
 				return !(point.x < backgroundRect.left || point.x > backgroundRect.right || point.y < backgroundRect.top || point.y > backgroundRect.bottom);
 			}
 
@@ -146,47 +151,41 @@ protected:
 		break;
 		}
 
-		int x = point.x + bmRect.left - bmOffset.width;
-		int y = point.y + bmRect.top - bmOffset.height;
+		int x = static_cast<int>(point.x + bmRect.left - bmOffset.width);
+		int y = static_cast<int>(point.y + bmRect.top - bmOffset.height);
 
 		if (x < bmRect.left || x > bmRect.right || y < bmRect.top || y > bmRect.bottom)
 			return false;
 
 		if (hitTestPixelAccurate)
 		{
-			auto pixels = bitmap_.lockPixels();
-			auto pixel = pixels.getPixel(x, y);
+			// create a cached lookup of hittable pixels
+			if (fastHitTestPixels.empty())
+			{
+				const auto imageSize = bitmap_.GetSize();
+				fastHitTestStride = 1 + imageSize.width / sizeof(uint64_t);
+				fastHitTestPixels.assign(fastHitTestStride * imageSize.height, 0);
 
-			/* visualise hit test
-			//		_RPT3(_CRT_WARN, "pixel(%d,%d) 0x%x\n", x, y, pixel);
-			std::cout << "hittest( 0x" << std::hex << pixel << " )" << std::endl;
+				auto pixels = bitmap_.lockPixels();
+				for (uint32_t py = 0; py < imageSize.height; ++py)
+				{
+					for (uint32_t px = 0; px < imageSize.width; ++px)
+					{
+						auto pixel = pixels.getPixel(px, py);
+						if (((pixel >> 24) & 0xff) > 0)
+						{
+							fastHitTestPixels[py * fastHitTestStride + px / sizeof(uint64_t)] |= 1ULL << (px % sizeof(uint64_t));
+						}
+					}
+				}
+			}
 
-			{
-			auto bms = bitmap_.GetSize();
-			for(int yp = -20 ; yp < 20 ; ++yp)
-			{
-			for( int xp = -20 ; xp < 20 ;++xp)
-			{
-			int x2 = x + xp;
-			int y2 = y + yp;
+			const auto index = y * fastHitTestStride + x / sizeof(uint64_t);
 
-			if( x >= 0 && y >= 0 && x < bms.width && y < bms.height)
-			{
-			auto pixel2 = pixels.getPixel(x2,y2);
-			int v = ((pixel2 >> 28) & 0x0f);
-			std::cout << std::hex << v;
-			}
-			else
-			{
-			std::cout << '.';
-			}
-			}
-			std::cout << std::endl;
-			}
-			}
-			/*/
+			if (index < 0 || index >= fastHitTestPixels.size())
+				return false;
 
-			return (((pixel >> 24) & 0xff) > 0);
+			return fastHitTestPixels[index] & (1ULL << (x % sizeof(uint64_t)));
 		}
 		else
 		{
@@ -195,19 +194,7 @@ protected:
 	}
 public:
 	enum class ToggleMode { Momentary, Alternate, OnOnly };
-	ToggleMode toggleMode2;
-
-	skinBitmap() :
-		drawAt(0)
-		, m_rot_mode(0)
-		, m_rotary_switch_start_angle(0.0)
-		, m_rotary_switch_range(0.0)
-		, last_frame_idx(0)
-		, bitmapMetadata_(nullptr)
-		, toggleMode2(ToggleMode::Momentary)
-		, hitTestPixelAccurate(true)
-	{
-	}
+	ToggleMode toggleMode2 = ToggleMode::Momentary;
 
 	virtual GmpiDrawing_API::IMpBitmap* getDrawBitmap()
 	{
@@ -220,10 +207,10 @@ public:
 
 		auto lbitmap = getDrawBitmap();
 
-		// Draw "not loaded" graphic.
 		if (lbitmap == nullptr)
 		{
 			GmpiDrawing::Rect r(topLeft.width, topLeft.height, topLeft.width + 8, topLeft.height + 10);
+			// Draw "not loaded" graphic.
 			auto brush = dc.CreateSolidColorBrush(GmpiDrawing::Color::White);
 			dc.FillRectangle(r, brush);
 
@@ -315,36 +302,26 @@ public:
 			float y = static_cast<float>(bitmapMetadata_->frameSize.height - drawAt);
 			// draw lit seqments
 			{
-				GmpiDrawing::Rect knob_rect(0.f, y, (float)bitmapMetadata_->frameSize.width, bitmapMetadata_->frameSize.height);
-				GmpiDrawing::Rect dest_rect(0.f, y, (float)bitmapMetadata_->frameSize.width, bitmapMetadata_->frameSize.height);
+				GmpiDrawing::Rect knob_rect(0.f, y, (float)bitmapMetadata_->frameSize.width, (float)bitmapMetadata_->frameSize.height);
+				GmpiDrawing::Rect dest_rect(0.f, y, (float)bitmapMetadata_->frameSize.width, (float)bitmapMetadata_->frameSize.height);
 				dest_rect.Offset(topLeft);
-//				dest_rect.Offset(x, y);
 				dc.DrawBitmap(lbitmap, dest_rect, knob_rect);
 			}
 			// draw unlit seqments
 			{
-				GmpiDrawing::Rect knob_rect(0.f, bitmapMetadata_->frameSize.height, (float)bitmapMetadata_->frameSize.width, (float)bitmapMetadata_->frameSize.height + y);
+				GmpiDrawing::Rect knob_rect(
+					0.f
+					, (float)bitmapMetadata_->frameSize.height
+					, (float)bitmapMetadata_->frameSize.width
+					, (float)bitmapMetadata_->frameSize.height + y
+				);
 				GmpiDrawing::Rect dest_rect(0.f, 0.f, (float)bitmapMetadata_->frameSize.width, y);
 				dest_rect.Offset(topLeft);
-//				dest_rect.Offset(x, y);
 				dc.DrawBitmap(lbitmap, dest_rect, knob_rect);
 			}
 		}
 		break;
 		}
-	}
-
-	bool calcFrame(int frameNumber)
-	{
-		if (bitmap_.isNull())
-			return false;
-
-		const auto oldDrawAt = drawAt;
-
-		drawAt = frameNumber * bitmapMetadata_->frameSize.height;
-		drawAt = std::clamp(drawAt, 0, (int) bitmap_.GetSize().height - (int) bitmapMetadata_->frameSize.height);
-
-		return oldDrawAt != drawAt;
 	}
 
 	bool calcDrawAt(float animationPosition)
@@ -394,7 +371,7 @@ public:
                 angle = (std::max)(angle, 0.f);
                 angle = (std::min)(angle, 1.f);
 				float frame_number = 0.5f + angle * (last_frame_idx + 1.f);
-				draw_at = FastRealToIntTruncateTowardZero(frame_number);
+				draw_at = static_cast<int32_t>(frame_number);
 
 				if (draw_at > last_frame_idx) // last frame should be first repeated
 					draw_at = 0;
@@ -406,7 +383,7 @@ public:
 			else // normal knob
 			{
 				// scale pos by number of frames (rounding to nearest)
-				draw_at = FastRealToIntTruncateTowardZero(0.5f + animationPosition * last_frame_idx);
+				draw_at = static_cast<int32_t>(0.5f + animationPosition * last_frame_idx);
 				draw_at *= bitmapMetadata_->frameSize.height;
 			}
 		}
@@ -414,7 +391,7 @@ public:
 
 		case ABM_SLIDER:
 		{
-			draw_at = FastRealToIntTruncateTowardZero(animationPosition * (bitmapMetadata_->handle_range_hi - bitmapMetadata_->handle_range_lo));
+			draw_at = static_cast<int32_t>(animationPosition * (bitmapMetadata_->handle_range_hi - bitmapMetadata_->handle_range_lo));
 			// draw slider knob
 			if (bitmapMetadata_->orientation == (int)ImageMetadata::MouseResponse::Vertical || bitmapMetadata_->orientation == (int)ImageMetadata::MouseResponse::ReverseVertical) // bitmap->GetMouseMode() == 0) // vertical
 			{
@@ -429,7 +406,7 @@ public:
 
 		case ABM_BAR_GRAPH:
 		{
-			draw_at = FastRealToIntTruncateTowardZero(animationPosition * (bitmapMetadata_->line_end_length + 1));
+			draw_at = static_cast<int32_t>(animationPosition * (bitmapMetadata_->line_end_length + 1));
 			draw_at *= bitmapMetadata_->handle_range_hi;
 			draw_at += bitmapMetadata_->handle_range_lo - 1;
 		}
@@ -454,7 +431,8 @@ public:
 		bitmapMetadata_ = nullptr;
 		last_frame_idx = 0;
 		bitmap_ = 0;
-
+		fastHitTestPixels.clear();
+		
 		if (imageFile && imageFile[0] != 0) // not empty?
 		{
 			bitmap_ = GetImage(host, guiHost, imageFile, &bitmapMetadata_);

@@ -46,3 +46,4 @@ if(${CMAKE_CXX_COMPILER_ID} STREQUAL "MSVC")
 endif()
 
 set_target_properties(${PROJECT_NAME} PROPERTIES SUFFIX ".sem")
+se_linux_module(${PROJECT_NAME} ${PROJECT_NAME}.xml)
